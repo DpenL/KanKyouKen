@@ -56,7 +56,8 @@ python scripts/fetch_assets.py      # YAMNet tflite (Kaggle) + Breathing-Classif
 python scripts/build_embeddings.py  # ~1 min on CPU -> data/embeddings.npz
 python scripts/train_head.py        # held-out sessions -> models/head.json + split.json
 python scripts/train_head.py --cv   # leave-one-session-out estimate
-python scripts/evaluate_stream.py   # simulated sessions: post-processing ablation
+python scripts/evaluate_stream.py --out artifacts/ablation_lag0.json  # simulated sessions: post-processing ablation
+python scripts/export_dashboard_data.py  # package results for the status page
 python scripts/train_head.py --all  # final head on all data -> models/head_all.json
 
 python scripts/play.py --pattern 4-4 --record runs/me1   # play with the mic, record the session
@@ -87,7 +88,7 @@ Reading the table:
 
 1. **The expected-phase bias carries most of the gain** (+7 points of frame accuracy). On this data the prototype buffers with `store=assigned` add almost nothing on top.
 2. **`store=expected` is exploitable.** The prototypes learn whatever sound the player makes during "inhale", so environmental noise matched the pacer 54 % of the time and reached full focus. BotB says a player "talking or screaming still fails", which suggests they use something like `assigned`. **Confirm this with the author.**
-3. A player lagging the pacer by 1 s still reaches focus, at ~26 s instead of ~21 s. Turning latency compensation off costs about 1–2 points.
+3. A player lagging the pacer by 1 s still reaches focus, at ~26 s instead of ~21 s. Turning latency compensation off costs about 2–4 points of frame accuracy.
 
 ## Known limitations of this bench
 

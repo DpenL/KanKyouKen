@@ -15,7 +15,7 @@ import argparse
 import json
 
 import numpy as np
-from _common import DATA, MODELS
+from _common import ARTIFACTS, DATA, MODELS
 from breathlab.head import DenseHead
 from sklearn.metrics import balanced_accuracy_score, confusion_matrix
 from sklearn.neural_network import MLPClassifier
@@ -32,13 +32,17 @@ def fit(X, y, seed=0):
     return DenseHead.from_sklearn(mlp)
 
 
-def report(name, head, X, y, src):
+def report(name, head, X, y, src, out=None):
     pred = head.predict_proba(X).argmax(1)
     ba = balanced_accuracy_score(y, pred)
+    esc = np.char.startswith(src.astype(str), "esc50")
+    if out is not None:
+        out.append({"name": name, "windows": int(len(y)), "balanced_accuracy": round(float(ba), 4),
+                    "esc_false_breath_rate": round(float((pred[esc] != 2).mean()), 4) if esc.any() else None,
+                    "confusion": confusion_matrix(y, pred, labels=[0, 1, 2]).tolist()})
     print(f"\n[{name}] windows={len(y)} balanced accuracy={ba:.3f}")
     print("confusion (rows=true inhale/exhale/none, cols=pred):")
     print(confusion_matrix(y, pred, labels=[0, 1, 2]))
-    esc = np.char.startswith(src.astype(str), "esc50")
     if esc.any():
         print(f"  ESC-50 negatives wrongly called breath: {(pred[esc] != 2).mean():.3%}")
     return ba
@@ -56,14 +60,16 @@ def main():
 
     if a.cv:
         sessions = sorted({s for s, yy in zip(g, y) if s.startswith("breath") and yy != 2})
-        scores = []
+        scores, out = [], []
         for k, s in enumerate(sessions):
             esc_fold = f"esc:fold{k % 5 + 1}"
             te = (g == s) | (g == esc_fold)
             head = fit(X[~te], y[~te])
-            scores.append(report(f"hold out {s} + {esc_fold}", head, X[te], y[te], src[te]))
+            scores.append(report(f"hold out {s} + {esc_fold}", head, X[te], y[te], src[te], out))
+            out[-1].update(session=s, esc_fold=esc_fold)
         print(f"\nLOSO balanced accuracy: mean={np.mean(scores):.3f} sd={np.std(scores):.3f} "
               f"min={np.min(scores):.3f} max={np.max(scores):.3f}")
+        (ARTIFACTS / "loso.json").write_text(json.dumps(out, indent=1))
         return
 
     if a.all:
@@ -74,8 +80,10 @@ def main():
 
     te = np.isin(g, a.test_groups)
     head = fit(X[~te], y[~te])
-    report("train", head, X[~te], y[~te], src[~te])
-    report("TEST (held-out sessions)", head, X[te], y[te], src[te])
+    out = []
+    report("train", head, X[~te], y[~te], src[~te], out)
+    report("TEST (held-out sessions)", head, X[te], y[te], src[te], out)
+    (ARTIFACTS / "train_report.json").write_text(json.dumps({"test_groups": a.test_groups, "reports": out}, indent=1))
     head.save(MODELS / "head.json")
     (MODELS / "split.json").write_text(json.dumps({
         "test_groups": a.test_groups,

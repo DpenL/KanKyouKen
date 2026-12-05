@@ -14,11 +14,11 @@ breaths (4-8 s). Use scripts/live_mic.py --record + detect_file.py for realistic
 
 import argparse
 import json
-from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 from _common import DATA, MODELS
-from breathlab.audio import SR, WINDOW_SAMPLES, load_wav
+from breathlab.audio import SR, load_wav
 from breathlab.detector import BreathDetector
 from breathlab.focus import FocusCircle, FocusConfig
 from breathlab.head import DenseHead
@@ -106,6 +106,7 @@ def main():
     ap.add_argument("--lag", type=float, default=0.0, help="player lags the pacer by this (s)")
     ap.add_argument("--no-latency-comp", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", help="write the results table as JSON")
     a = ap.parse_args()
 
     rng = np.random.default_rng(a.seed)
@@ -139,6 +140,7 @@ def main():
     hdr = f"{'condition':42s} {'follower acc':>12s} {'follower match':>14s} {'t_focus fol.':>12s} " \
           f"{'exploit match':>13s} {'t_focus expl.':>13s} {'silent match':>12s}"
     print("\n" + hdr + "\n" + "-" * len(hdr))
+    table = []
     for name, cfg in CONDITIONS.items():
         row = {}
         for kind, rs in runs.items():
@@ -151,7 +153,14 @@ def main():
                 tf.append(focus_time(pred, expected, a.hop))
             row[kind] = (np.mean(acc), np.mean(match), np.median(tf))
         f, e, si = row["follower"], row["exploit"], row["silent"]
+        table.append({"condition": name, "follower_acc": f[0], "follower_match": f[1], "t_focus_follower_s": f[2],
+                      "exploit_match": e[1], "t_focus_exploit_s": e[2], "silent_match": si[1]})
         print(f"{name:42s} {f[0]:12.3f} {f[1]:14.3f} {f[2]:11.1f}s {e[1]:13.3f} {e[2]:12.1f}s {si[1]:12.3f}")
+    if a.out:
+        def clean(v):
+            return None if isinstance(v, float) and not np.isfinite(v) else round(float(v), 4)
+        rows = [{k: (v if k == "condition" else clean(v)) for k, v in r.items()} for r in table]
+        Path(a.out).write_text(json.dumps({"args": vars(a), "rows": rows}, indent=1))
     print("\nfollower acc   = frame accuracy vs ground truth (all 3 classes)")
     print("match          = share of inhale/exhale pacer frames where detection == pacer (higher is better "
           "for follower, LOWER is better for exploit/silent)")
