@@ -1,0 +1,6 @@
+data/
+models/
+artifacts/
+*.npz
+!tests/**/*.npz
+.venv/
