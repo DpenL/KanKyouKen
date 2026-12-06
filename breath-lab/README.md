@@ -8,6 +8,8 @@ Test bench for **microphone-based breathing-phase detection** (inhale / exhale /
 
 This is an independent reimplementation built from the papers' text. It is **not** the authors' code: neither paper publishes code or training data.
 
+**Reviewing the state:** start with [docs/REVIEW.md](docs/REVIEW.md) (bottom line, claims with evidence, leads, decisions).
+
 **Using it from a game:** `scripts/serve.py` streams debounced breath events (`phase`, `breath`, per-frame level) as JSON over localhost UDP, from the microphone or from a scripted `fake` source that needs no model. See [docs/PROTOCOL.md](docs/PROTOCOL.md), the Unity reference receiver in `integration/unity/`, and the handoff for game integration in [docs/HANDOFF.md](docs/HANDOFF.md).
 
 ## Pipeline
@@ -108,6 +110,25 @@ What this shows, on this small dataset:
 4. **Short snippets with a class-balanced head mistake silence for breathing** (silence match 0.81). That supports Breeze 2's decision not to balance classes.
 5. A player lagging the pacer by 1 s still reaches focus with the bias-only rule, at about 28 s instead of about 23 s.
 
+### Continuous recordings of unseen people (the most realistic test so far)
+
+`scripts/eval_continuous.py` on breathing-classification-v2's `eval_unseen_people` split: 120 recordings of 60 s, 10 speakers by filename (the paper says 13), nose breathing on smartphone-class mics, labels from a respiration belt. Each detector decides every 0.2 s from past audio only. Ground truth is the majority label per 0.2 s.
+
+| Detector | Trained on | Accuracy | Balanced acc. | Exhale recall | Rate error (bpm) | Lag |
+|---|---|---|---|---|---|---|
+| YAMNet 0.975 s, BotB as written | v1 desktop clips | 0.48 | 0.48 | 0.24 | 6.3 | ≈0.5 s |
+| YAMNet 0.195 s, Breeze 2 recipe + threshold | v1 desktop clips | 0.42 | 0.49 | 0.19 | 6.9 | ≈0.1 s |
+| YAMNet 0.975 s, BotB recipe | v2 training split (3 people) | 0.57 | 0.59 | 0.50 | 6.8 | ≈0.5 s |
+| YAMNet 0.195 s, BotB recipe | v2 training split | 0.54 | 0.57 | 0.49 | 6.5 | ≈0.1 s |
+| **v2 transformer (authors' checkpoint)** | v2 training split | **0.71** | **0.72** | **0.69** | **2.1** | ≈0.1 s |
+
+Mean true rate is about 11 breaths/min. The rate errors come from our untuned 0.2 s debounce, so they penalise flickering detectors. All rows are in `artifacts/continuous_eval.json`.
+
+How to read this:
+* Clip-level cross-validation (above) overstated stream performance.
+* Matching training data helps YAMNet, but does not close the gap to a model with 3.5 s of temporal context.
+* No headset data exists yet, so none of this says how any detector does in VR.
+
 ## Known limitations
 
 * **Dataset licence:** `Breathing-Classification` has no licence file, so use it for internal experiments only. ESC-50 is CC BY-NC.
@@ -139,4 +160,7 @@ What this shows, on this small dataset:
 * Breeze 1: Shih et al., IMWUT 3(4), 2019, [doi:10.1145/3369835](https://doi.org/10.1145/3369835). Its data set is the base of Breeze 2's. Not read.
 * Lukic et al. 2021, JMIR Serious Games 9(1):e22802: Breeze physiological study. Cited by GALA. Not read.
 * VR breathing work cited by GALA: Miner et al. 2024 (CHI, *Stairway to Heaven*, VR with a respiration sensor) and Rockstroh et al. 2021 (*Flowborne VR*; tracks breathing with a VR controller on the belly). Not read in full.
+* Szymański, Sankowski, Sulewski, Czartowski, Medina Quero, *Acoustic Respiratory Phase Detection on Mobile Devices*, arXiv:2611.16710 (Nov 2026). Read via its HTML version; code, models and data at [breathing-classification-v2](https://github.com/peterprospl12/breathing-classification-v2) (MIT). Used for the continuous evaluation and as a reference model.
+* Sankowski et al., *Breath Detection from a Microphone Using Machine Learning*, TASK Quarterly 2025: the report PDF in the v1 repo (Polish) was read; the journal page was unreachable.
+* Blocked from this environment (ask for the PDFs): Breeze 1 (ACM); *Optimizing MFCC Parameters for Breathing Phase Detection* (Sensors 2025); *Classification of Breathing Phase and Path with In-Ear Microphones* (PMC11510962); *Parallel Datasets for Classification of Respiratory Rhythm Phases*.
 * [Breathing-Classification](https://github.com/tomaszsankowski/Breathing-Classification) (inspected and used), [ESC-50](https://github.com/karolpiczak/ESC-50) (used), and YAMNet TFLite `google/yamnet/tfLite/tflite/1` on Kaggle Models (Apache-2.0).

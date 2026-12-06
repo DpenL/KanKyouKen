@@ -4,7 +4,24 @@ This is one document to judge the R&D state before moving on to integration. It 
 
 ## 1. Bottom line
 
-@@BOTTOM_LINE@@
+**The core is implemented, tested end to end and ready to review. But this round's main result is a negative one for the detector the papers use.**
+
+* **On continuous real breathing, the papers' detector does poorly.**
+  * The data: 2 h of 60 s recordings from 10 unseen people, nose breathing on smartphone-class mics, with labels from a breathing belt.
+  * Breath of the Bow's YAMNet approach reaches **0.48 balanced accuracy**. Chance is 0.33.
+  * Retrained on recordings from this same setup, it reaches 0.58.
+* **The open MIT-licensed model from the dataset's authors does much better.**
+  * It is the v2 transformer (arXiv:2611.16710).
+  * It reaches **0.72**, and estimates breathing rate within about **2 breaths/min**, against about 6 for ours.
+* **The earlier 0.75 from short-clip cross-validation overstated real use.** Clips are clean, single-phase snippets; real breathing has transitions, quiet nose breaths and no clean edges.
+
+**Recommendation:**
+
+* Keep everything *around* the detector: the game-aware post-processing, the event layer, the bridge and the evaluation tools. They don't depend on the model.
+* Treat the detector itself as a replaceable part, with the v2 transformer as the leading candidate. Two things are still unknown:
+  * **(a) how it does with a headset microphone.** No data of that kind exists yet.
+  * **(b) whether it is affordable on the target device:** about 39 ms per decision here, against about 2 ms for YAMNet.
+* One recorded lab session in the v2 format settles (a). The evaluator already reads that format.
 
 ## 2. How to review (pick a depth)
 
@@ -42,7 +59,18 @@ Tests: 36 in total (29 unit/integration, 7 end-to-end on the scripts). The scrip
 
 ## 4. Claims and the evidence behind them
 
-@@CLAIMS@@
+| # | Claim | Evidence | Confidence |
+|---|---|---|---|
+| 1 | Neither BotB nor Breeze 2 released code or data | both papers read in full; web search; BotB authors not yet asked | high |
+| 2 | On real continuous breathing, BotB's YAMNet detector is weak: 48% accuracy, 0.48 balanced (0.37–0.53 across the 8 desktop-trained variants), exhale recall 24%, rate error 6.3 bpm | `artifacts/continuous_eval.json` (120 recordings, 10 speakers by filename, 35,520 decisions) | high for this kind of data (nose breathing, phone mics); **unknown for headset or mouth breathing** |
+| 3 | Clip-level cross-validation (0.75) overstates stream performance | claim 2 against the earlier LOSO; the v1 authors' own 87% also comes from a random clip split | high |
+| 4 | Matching training data helps YAMNet (+0.1 balanced), but a gap to the v2 model remains (0.58 vs 0.72) | the same evaluation with heads trained on the v2 training split (3 people, none in the test set) | medium: single runs; the v2 model also uses 3.5 s of context, so architecture and context are confounded |
+| 5 | The v2 transformer is the best detector found: 71% accuracy, 0.72 balanced, recall 0.73 / 0.69 / 0.73 (inhale / exhale / none), rate error 2.1 bpm, about 0.1 s lag | the same evaluation, authors' checkpoint, their streaming method | medium-high. We get about 6 points less than the paper's 76.9%, likely from evaluation details (we count 10 rather than 13 speakers, skip the first second, and used the checkpoint because the ONNX weights are missing) |
+| 6 | Game-aware rules matter: BotB's bias raised the follower match from 0.56 to 0.66; filling prototypes under the *expected* phase lets noise and silence win | simulation from stitched clips | medium (simulation only; not repeated on continuous data, which has no pacer) |
+| 7 | Event layer and bridge work and do not depend on the model | unit + e2e tests (fake and wav sources) | high in this container; the Unity receiver is untested |
+| 8 | Compute: YAMNet about 2 ms per decision; v2 transformer about 39 ms (3 server CPU threads, full 3.5 s recomputed every 0.2 s) | timings from the evaluation | high here; **unknown on a headset**; v2 could be made cheaper by caching CNN features |
+| 9 | The microphone matters most | v1 report ("decisive impact"; earbud mics clearly worse); Breeze 2 (phone vs headphones differ) | literature, consistent across sources |
+| 10 | The breath-rate numbers are pessimistic for every model | our tracker's 0.2 s debounce is untuned, so flicker is counted as extra breaths | medium; tuning needs held-out data |
 
 ## 5. Leads: followed, blocked, open
 
@@ -74,4 +102,21 @@ You could fetch the four blocked papers through your institution and drop the PD
 
 ## 7. Decisions and questions for you
 
-@@DECISIONS@@
+1. **Detector direction.** Options, not a verdict:
+   * **(a)** Adopt the v2 transformer as the default detector. MIT licence, best numbers, fastest path. Its cost is compute, and it was trained on 3 people.
+   * **(b)** Train the v2 architecture on your own lab recordings, starting from their weights.
+   * **(c)** Keep YAMNet, which is cheap, and add a small temporal model over a sequence of its embeddings. This is untested; it would show whether context explains the gap.
+   * **(d)** Use a non-microphone sensor: a belt, or the controller on the belly.
+   * I'd lean to (a) as the baseline plus (b) once lab data exists, and keep YAMNet as the cheap comparison.
+2. **Platform:** PC VR or standalone? This decides whether 39 ms per decision is fine or a problem, and whether the Python bridge can be used at all.
+3. **First lab session (the integration test before game integration):**
+   * **People and material:** 3–5 people on the target headset mic. Paced and free breathing, nose and mouth, a few minutes each with speech and shouting.
+   * **Labels:** ideally from a respiration belt, as v2 did (does your chair have one?), or else from the pacer plus manual correction.
+   * **Format:** save as 44.1 kHz wav plus `class,start_sample,end_sample` csv. `eval_continuous.py` then scores every detector on it unchanged.
+   * **Also measure** the end-to-end delay with a clap test, and compute time on the target machine.
+4. **Contacts:**
+   * BotB authors: the questions in the README.
+   * v2 authors (Gdańsk University of Technology): do the recordings fall under the MIT licence; the missing ONNX weights file; any headset data or cooperation.
+5. **Blocked papers** (Breeze 1; Sensors 2025 MFCC comparison; in-ear phase/path paper; "Parallel Datasets"): fetch through your institution if you want them included.
+
+What I'd do next without needing input: make the detector a plug-in so that `serve.py` and `play.py` can run the v2 model too, and test the debounce settings for breath counting on the v2 *training* split, which keeps the test people untouched.

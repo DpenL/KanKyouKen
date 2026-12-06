@@ -94,3 +94,27 @@ write("dataset", [{"source": s, "class": c, "clips": v["clips"], "minutes": roun
                    "windows": win[(s, c)], "recording_sessions": len(v["sessions"]) or None}
                   for (s, c), v in sorted(agg.items())],
       "scripts/build_embeddings.py output + wav headers (ESC-50 minus 'breathing'; clips are 5 s)")
+
+# continuous, belt-labelled recordings of unseen people (scripts/eval_continuous.py)
+cont_path = ARTIFACTS / "continuous_eval.json"
+if cont_path.exists():
+    cont = json.loads(cont_path.read_text())
+    TRAIN = {"desktop": "v1 desktop clips (Sankowski)", "v2": "v2 recordings (3 people)"}
+    rows = []
+    for r in cont["results"]:
+        tag, rule = r["method"].split(":")
+        if tag == "v2":
+            label, train, inp = "v2 transformer (authors' model)", TRAIN["v2"], 3.5
+        else:
+            inp = 0.195 if tag.startswith("s195") else 0.975
+            train = TRAIN["v2"] if "_v2_" in tag else TRAIN["desktop"]
+            recipe = "Breeze 2 recipe" if tag.endswith("breeze2") else "BotB recipe"
+            label = f"YAMNet {inp} s, {recipe}" + (", threshold 0.3" if rule == "thr03" else "")
+        a = r["aligned"]
+        rows.append({"method_id": r["method"], "method": label, "trained_on": train, "audio_s": inp,
+                     "lag_s": r["lag_s"], "accuracy": a["accuracy"], "balanced_accuracy": a["balanced_accuracy"],
+                     "causal_accuracy": r["causal"]["accuracy"], "recall_inhale": a["recall_inhale"],
+                     "recall_exhale": a["recall_exhale"], "recall_none": a["recall_none"],
+                     "breath_rate_mae_bpm": r["breath_rate_mae_bpm"]})
+    write("continuous", rows, f"scripts/eval_continuous.py --v2 <repo> ({cont['files']} recordings, "
+          f"{cont['speakers']} unseen speakers, split {cont['split']})")
