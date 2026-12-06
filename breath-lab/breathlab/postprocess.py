@@ -17,10 +17,13 @@ NOT specified in the paper, therefore exposed as options (ask the author):
   * cold start:  what the prototypes are before a buffer has data (here: one-hot).
   * renormalize: whether the biased vector is renormalised to sum 1 (text implies no).
 
-Optional, from Breeze 2 (Lukic et al. 2022), which "extends detected exhalations":
-  * exhale_hold_s: keep reporting EXHALE for up to this long when the raw decision falls
-    to NONE right after an exhale (quiet exhale tails). Exact Breeze-2 parameters were not
-    accessible to us -> this is an approximation, off by default.
+From Breeze 2 (Lukic et al. 2022, full text), optional here:
+  * decision="threshold": "threshold of 0.3 is applied first to exhalation and then to
+    inhalation", otherwise non-breathing (used instead of argmax).
+  * exhale_hold_s: "If an exhalation was detected, we used a delay of 300 ms, during which the
+    heuristic set the detected phase to exhalation. Every time the model detected an
+    exhalation, the heuristic reset the delay." Breeze 2 value: 0.3 s at ~30 Hz inference.
+    Here it overrides any non-exhale decision within the window (not only NONE).
 """
 
 from __future__ import annotations
@@ -40,7 +43,10 @@ class PostProcConfig:
     buffer_size: int = 50
     store: str = "assigned"  # "assigned" | "expected"
     renormalize: bool = False
-    use_prototypes: bool = True  # False -> argmax of biased vector (ablation)
+    use_prototypes: bool = True  # False -> decide directly on the (biased) vector
+    use_bias: bool = True
+    decision: str = "argmax"  # "argmax" | "threshold" (Breeze 2), only when use_prototypes=False
+    threshold: float = 0.3
     exhale_hold_s: float = 0.0
 
 
@@ -58,7 +64,7 @@ class PhasePostProcessor:
     # --- pieces, public for testing / visualisation ---
     def bias(self, p: np.ndarray, expected: Phase | None) -> np.ndarray:
         p = np.asarray(p, dtype=np.float64)
-        if expected is None:
+        if expected is None or not self.cfg.use_bias:
             return p.copy()
         w = np.full(3, self.cfg.bias_other)
         w[int(expected)] = self.cfg.bias_expected
@@ -78,6 +84,13 @@ class PhasePostProcessor:
         if self.cfg.use_prototypes:
             d = ((self.prototypes() - q) ** 2).sum(axis=1)
             phase = Phase(int(np.argmin(d)))
+        elif self.cfg.decision == "threshold":
+            if q[Phase.EXHALE] >= self.cfg.threshold:
+                phase = Phase.EXHALE
+            elif q[Phase.INHALE] >= self.cfg.threshold:
+                phase = Phase.INHALE
+            else:
+                phase = Phase.NONE
         else:
             phase = Phase(int(np.argmax(q)))
 
@@ -87,12 +100,6 @@ class PhasePostProcessor:
         if self.cfg.exhale_hold_s > 0:
             if phase == Phase.EXHALE:
                 self._last_exhale_t = t
-            elif (
-                phase == Phase.NONE
-                and self._last_exhale_t is not None
-                and t - self._last_exhale_t <= self.cfg.exhale_hold_s
-            ):
+            elif self._last_exhale_t is not None and t - self._last_exhale_t <= self.cfg.exhale_hold_s + 1e-9:
                 phase = Phase.EXHALE
-            else:
-                self._last_exhale_t = None
         return phase

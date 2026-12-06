@@ -1,49 +1,48 @@
 # breath-lab
 
-Test bench for **microphone-based breathing-phase detection**, reimplemented from:
+Test bench for **microphone-based breathing-phase detection** (inhale / exhale / not breathing), reimplemented from three papers:
 
-* Bantă, Ciaś, Marossi, Oudhuis, Pavić, van der Weide, *Improving Attention Focus with Breath of the Bow: An Archery Game on Mindful Breathing* (TU Delft, BSG 2026 paper draft), sec. 3.5, sec. 4 and Appendix A. Below it is called **BotB**.
-* Lukic, Teepe, Fleisch, Kowatsch, *Breathing as an Input Modality in a Gameful Breathing Training App (Breeze 2)*, JMIR Serious Games 10(3):e39186, 2022. [doi:10.2196/39186](https://doi.org/10.2196/39186). BotB follows this paper's detection procedure.
+* **BotB-BSG:** Bantă, Ciaś, Marossi, Oudhuis, Pavić, van der Weide, *Improving Attention Focus with Breath of the Bow: An Archery Game on Mindful Breathing*. TU Delft course paper draft (BSG 2026). This version has the most implementation detail: sec. 4, the 28-day schedule in Appendix A, and the 7-day playtest.
+* **BotB-GALA:** Oudhuis, Bantă, Ciaś, Marossi, Pavić, van der Weide, Zaidi, Zheng, Hsieh, Sturrock, Bidarra, *Breath of the Bow: An Archery Game on Mindful Breathing*. GALA 2026 Doctoral Symposium & WIP, CCIS 3234, pp. 130–138, [doi:10.1007/978-3-032-44529-2_15](https://doi.org/10.1007/978-3-032-44529-2_15). This is the short published version. It drops the post-processing details and adds a few mechanics (see below).
+* **Breeze 2:** Lukic, Teepe, Fleisch, Kowatsch, *Breathing as an Input Modality in a Gameful Breathing Training App (Breeze 2)*. JMIR Serious Games 10(3):e39186, 2022, [doi:10.2196/39186](https://doi.org/10.2196/39186). Read in full. BotB follows its detection method.
 
-This is an independent reimplementation built from the papers' text. It is **not** the authors' code. Every detail the papers leave open is a named, switchable parameter. The table below lists them, and they are the questions to ask the author.
+This is an independent reimplementation built from the papers' text. It is **not** the authors' code: neither paper publishes code or training data.
 
 ## Pipeline
 
 ```
-mic ─▶ 16 kHz mono ─▶ 0.975 s windows (hop 0.25 s) ─▶ YAMNet (TFLite) ─▶ 1024-d embedding
-    ─▶ dense(32, ReLU) ─▶ dense(3, softmax) ─▶ p(inhale, exhale, none)
-    ─▶ PhasePostProcessor: bias toward pacer phase (×1.3 / ×0.85) + per-phase prototype buffers (50)
-    ─▶ phase ─▶ FocusCircle (shrinks while phase == pacer) ─▶ release: random point in circle
+mic ─▶ 16 kHz mono ─▶ audio per decision ─▶ YAMNet (TFLite) ─▶ 1024-d embedding ─▶ dense(32) ─▶ dense(3, softmax)
+        0.975 s window (BotB as written)     or   0.195 s snippet tiled ×5 to 0.975 s (Breeze 2)
+    ─▶ decision rule:  BotB: bias ×1.3/×0.85 toward pacer phase (+ optional prototype buffers of 50)
+                       Breeze 2: exhale if p≥0.3, else inhale if p≥0.3, else none; then hold exhale 300 ms
+    ─▶ phase ─▶ FocusCircle (shrinks while phase == pacer; release at bullseye size) ─▶ random point in circle
 ```
 
 | Module | What it does |
 |---|---|
-| `breathlab/audio.py` | Loading, resampling to 16 kHz mono, 15 600-sample windows |
+| `breathlab/audio.py` | Loading, resampling to 16 kHz mono, framing, `to_yamnet_input` (window as is, or tiled snippet) |
 | `breathlab/yamnet.py` | YAMNet TFLite (the variant with an embeddings output) through `ai-edge-litert` |
-| `breathlab/head.py` | The 1024→32→3 head. Numpy inference, JSON weights, so a port to GDScript or C# is two matmuls |
-| `breathlab/postprocess.py` | BotB post-processing, plus an optional Breeze-2-style exhale extension |
-| `breathlab/pacer.py` | Breathing patterns (`4-4`, `4-7-8`, `4-4-4-4`, …), the breath-bubble size, and the 28-day schedule (Appendix A) |
-| `breathlab/focus.py` | Focus-circle mechanic and the shot |
+| `breathlab/head.py` | The 1024→32→3 head (ReLU or swish), a numpy trainer that follows the Breeze 2 recipe, and JSON weights, so a port to GDScript or C# is two matmuls |
+| `breathlab/postprocess.py` | BotB bias and prototypes, the Breeze 2 threshold rule and its 300 ms exhale hold, all switchable |
+| `breathlab/pacer.py` | Breathing patterns (`4-4`, `4-7-8`, `4-4-4-4`, …), the breath-bubble size, and the 28-day schedule (BotB-BSG Appendix A) |
+| `breathlab/focus.py` | Focus circle, the shot, and the GALA "detection off" mode (circle shrinks automatically) |
 | `breathlab/detector.py` | Streaming detector. Push audio chunks of any size and get decisions. Time comes from the sample count, so mic, file and simulation behave the same |
 
-## Paper-specified vs. our assumptions
+## What each paper specifies, and what is assumed here
 
-| Detail | Source | Value here |
-|---|---|---|
-| 0.975 s windows, YAMNet embeddings, 2-layer dense head, 3 classes | BotB sec. 4 | as specified |
-| Head sizes 32 → 3 | Breeze 2 (abstract-level info) | as specified |
-| ESC-50 as non-breathing negatives | BotB sec. 4 | as specified, **except that the ESC-50 `breathing` class is removed** (otherwise breathing would be labelled as non-breathing; the papers don't say how they handled it) |
-| Breath data: Sankowski et al. *Breathing-Classification* | BotB footnote 1 | as specified |
-| Bias ×1.3 for the expected phase, ×0.85 for the others | BotB sec. 4 | as specified |
-| Per-phase buffers of 50, moving-average prototypes, squared distance | BotB sec. 4 | as specified |
-| **Which buffer a new vector goes into** | *not specified* | `store="assigned"` (default) or `"expected"`. **This choice matters, see results** |
-| Prototype cold start, renormalising after the bias | not specified | one-hot; no renormalisation |
-| Hop between windows | not specified | 0.25 s |
-| Comparing a window with the pacer at its centre (latency compensation) | not specified | on (switchable) |
-| Breeze 2 "exhalation extension" heuristic | Breeze 2; exact parameters not accessible to us | `exhale_hold_s`, off by default |
-| Focus-circle shrink and regrowth rates, minimum radius | BotB only says it is "lenient" | 16 s of matched breathing to full focus, no regrowth |
-| Hold phases | BotB Appendix A notation | treated as the `none` class |
-| Head training (optimizer, regularisation, class balancing) | not specified | sklearn MLP, Adam, L2 = 1e-3, early stopping, balanced sample weights |
+| Detail | Breeze 2 | BotB-BSG / GALA | Here |
+|---|---|---|---|
+| Audio per decision | **0.195 s snippet, tiled ×5** to YAMNet's 0.975 s input | "short (0.975 s) windows" | both (`--input-s`) |
+| Decision rate | every frame (~30 Hz) on the latest snippet | not stated | 0.25 s hop for windows, 0.195 s for snippets |
+| Head | dense 32 **swish** → 3 softmax; Adam, batch 32, early stopping (patience 10, restore best); 1000 models trained, best 3 kept | "two-layer dense network" | `--recipe breeze2` (swish) or `botb` (ReLU); numpy trainer |
+| Class balancing | **none, on purpose** ("discourage false positives on breathing sounds") | not stated | `breeze2`: none; `botb`: balanced weights |
+| Decision rule | threshold 0.3, exhale checked first, then inhale | bias ×1.3/×0.85 toward the pacer phase, then nearest of 3 prototypes (buffers of 50) | both |
+| Exhale heuristic | hold exhale for 300 ms after each detection (resets) | – | `exhale_hold_s=0.3` |
+| Which prototype buffer a new vector joins | – | **not stated** | `store="assigned"` (default) or `"expected"` |
+| Negatives | ESC-50 **without its breathing class**, folds 1/2/3 for train/val/test, plus lab silence | ESC-50 | ESC-50 minus breathing, plus the dataset's silence clips |
+| Breath data | Shih et al. 2019 recordings (20 people, studio mic) plus their own airflow exhalations; **not public** | Sankowski Breathing-Classification | Sankowski (no licence) |
+| Focus circle | – | shrinks while matching, "lenient", release at bullseye size; GALA: optional **detection off**, shrinking "slowly automatically" | 16 s of matching to full focus; no regrowth; auto mode takes 30 s (all assumed) |
+| Holds in patterns | – | Appendix A notation | treated as `none` |
 
 ## Quickstart
 
@@ -52,65 +51,84 @@ cd breath-lab
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"            # add ".[live]" for the microphone (sounddevice/PortAudio)
 
-python scripts/fetch_assets.py      # YAMNet tflite (Kaggle) + Breathing-Classification + ESC-50 into data/
-python scripts/build_embeddings.py  # ~1 min on CPU -> data/embeddings.npz
-python scripts/train_head.py        # held-out sessions -> models/head.json + split.json
-python scripts/train_head.py --cv   # leave-one-session-out estimate
-python scripts/evaluate_stream.py --out artifacts/ablation_lag0.json  # simulated sessions: post-processing ablation
-python scripts/export_dashboard_data.py  # package results for the status page
-python scripts/train_head.py --all  # final head on all data -> models/head_all.json
+python scripts/fetch_assets.py                                             # YAMNet + both datasets into data/
+python scripts/build_embeddings.py                                         # 0.975 s windows  -> data/embeddings.npz
+python scripts/build_embeddings.py --snippet 0.195 --out data/embeddings_snip195.npz   # Breeze-2 snippets
 
-python scripts/play.py --pattern 4-4 --record runs/me1   # play with the mic, record the session
+# variant = audio length x training recipe
+python scripts/train_head.py --cv --recipe botb    --tag w975_botb                      # cross-validation by session
+python scripts/train_head.py      --recipe botb    --tag w975_botb                      # head + held-out split
+python scripts/train_head.py      --recipe breeze2 --emb data/embeddings_snip195.npz --tag s195_breeze2
+
+python scripts/evaluate_stream.py --tag w975_botb --out artifacts/stream_w975_botb.json
+python scripts/evaluate_stream.py --tag s195_breeze2 --input-s 0.195 --hop 0.195 --out artifacts/stream_s195_breeze2.json
+python scripts/export_dashboard_data.py                                    # package results for the status page
+
+python scripts/play.py --pattern 4-4 --record runs/me1                     # mic, BotB variant
+python scripts/play.py --head models/head_s195_breeze2.json --input-s 0.195 --breeze-rule
 python scripts/summarize_recording.py runs/me1.csv
-python -m pytest                    # unit tests (no model or data needed, except one smoke test)
+python -m pytest
 ```
 
-## Results so far (CPU, this container, December 2026)
+## Results (CPU, this container, December 2026)
 
-**Window classifier.** Splits are by *recording session*. The breath data comes from only 8 sessions on 4 days, and a random split would leak speaker and room.
+All splits are **by recording session**. The breath data has 8 sessions recorded on 4 days, and a random split would leak speaker and room. Balanced accuracy = mean recall over the 3 classes, the same metric as Breeze 2's 74%. Their 74% comes from their own data, so it is not directly comparable.
 
-* Leave-one-session-out balanced accuracy: **0.76 ± 0.04** (range 0.73–0.84).
-* Held-out test set (sessions `05-12_15`, `05-27_01` and ESC-50 fold 5): **0.70**.
-* Most errors are **inhale ↔ exhale** confusions. Non-breathing ESC-50 sounds are called breath in about 4–5 % of windows.
-* For reference, Breeze 2 reports 74 % without its heuristic, on its own (unpublished) data. That is *not* a like-for-like comparison.
+**Window classifier, leave-one-session-out (6 folds):**
 
-**Post-processing ablation** (`evaluate_stream.py`, 12 simulated sessions built from held-out clips, hop 0.25 s):
+| variant | audio / decision | balanced acc. (argmax) | with 0.3 threshold rule | test: ESC-50 called breath |
+|---|---|---|---|---|
+| `w975_botb` | 0.975 s | **0.745 ± 0.034** | 0.752 | 4.8 % |
+| `w975_breeze2` | 0.975 s | 0.677 ± 0.070 | 0.705 | 1.3 % |
+| `s195_botb` | 0.195 s | 0.673 ± 0.020 | 0.679 | 11.7 % |
+| `s195_breeze2` (Breeze 2 recipe) | 0.195 s | 0.562 ± 0.058 | 0.605 | 2.6 % |
 
-| condition | follower frame acc | follower match | time to focus (follower) | exploit match ↓ | exploit reaches focus? |
-|---|---|---|---|---|---|
-| raw argmax (no game context) | 0.66 | 0.52 | 24.5 s | 0.03 | no |
-| bias only | 0.73 | 0.61 | 21.2 s | 0.04 | no |
-| bias + prototypes, `store=assigned` | 0.72 | 0.62 | 21.5 s | 0.05 | no |
-| bias + prototypes, `store=expected` | **0.76** | **0.67** | 21.0 s | **0.54** | **yes (28.5 s)** |
-| assigned + exhale hold 1 s | 0.72 | 0.64 | 22.6 s | 0.09 | no |
+The earlier sklearn-trained head reached 0.764. The numpy trainer, which follows the Breeze 2 recipe, lands about 2 points lower.
 
-Reading the table:
+**Simulated sessions** (`evaluate_stream.py`, 12 sessions from held-out clips). "Match" is the share of inhale/exhale pacer frames where the detection equals the pacer. It should be high for a player who follows the pacer, and low for noise and for silence.
 
-1. **The expected-phase bias carries most of the gain** (+7 points of frame accuracy). On this data the prototype buffers with `store=assigned` add almost nothing on top.
-2. **`store=expected` is exploitable.** The prototypes learn whatever sound the player makes during "inhale", so environmental noise matched the pacer 54 % of the time and reached full focus. BotB says a player "talking or screaming still fails", which suggests they use something like `assigned`. **Confirm this with the author.**
-3. A player lagging the pacer by 1 s still reaches focus, at ~26 s instead of ~21 s. Turning latency compensation off costs about 2–4 points of frame accuracy.
+| variant · rule | follower match | follower → full focus | noise match | silence match |
+|---|---|---|---|---|
+| w975_botb · raw argmax | 0.56 | 26.2 s | 0.04 | 0.04 |
+| w975_botb · **bias only** | **0.66** | **22.8 s** | 0.04 | 0.06 |
+| w975_botb · bias + prototypes (`assigned`) | 0.66 | 22.6 s | 0.05 | 0.07 |
+| w975_botb · bias + prototypes (`expected`) | 0.68 | 22.2 s | **0.54** ✗ | **0.51** ✗ |
+| w975_botb · Breeze rule + 300 ms hold | 0.58 | 28.9 s | 0.06 | 0.08 |
+| s195_breeze2 · Breeze rule + 300 ms hold | 0.48 | 24.5 s | 0.03 | **0.01** |
+| s195_breeze2 · bias only | 0.45 | 26.9 s | 0.02 | 0.00 |
+| s195_botb · bias only | 0.76 | 20.2 s | 0.07 | **0.81** ✗ |
 
-## Known limitations of this bench
+What this shows, on this small dataset:
 
-* **Dataset licence:** `Breathing-Classification` has no licence file. Use it for internal experiments only and don't redistribute it. ESC-50 is CC BY-NC.
-* The breath data is small: ~1000 clips, ~44 min, 8 sessions, probably 1–3 speakers, desktop microphones at 44.1/48 kHz. Expect domain shift for other microphones, **especially headset or VR microphones close to the mouth**.
-* Simulated breaths are ~2–2.5 s clips, so they are shorter than real paced breaths of 4–8 s. The stream numbers are relative comparisons, not field accuracy. For real numbers, record yourself with `play.py --record` and annotate.
-* There is no speech in the negatives (ESC-50 has none), so the "talking" exploit is only approximated. Record speech to test it properly.
-* We could not open the Breeze 2 full text from this environment, so the exhale heuristic is an approximation. The Breeze 2 numbers above come from its abstract.
+1. **BotB as written (0.975 s windows plus the pacer bias) is the most accurate option here.** The bias accounts for most of the gain. Prototype buffers with `store=assigned` add almost nothing.
+2. **`store=expected` can be exploited in every variant.** Noise or silence ends up matching the pacer about 50% of the time. This is the most important question for the author.
+3. **Breeze 2's 0.195 s snippets** give a decision about every 0.2 s instead of a window that spans the last second. With Breeze's recipe (no class balancing, 0.3 threshold, 300 ms exhale hold), noise and silence almost never count as breathing. The cost is lower recall of real breathing on this data. Breeze trained on 20 people with a studio microphone, so the gap may be our data rather than the method.
+4. **Short snippets with a class-balanced head mistake silence for breathing** (silence match 0.81). That supports Breeze 2's decision not to balance classes.
+5. A player lagging the pacer by 1 s still reaches focus with the bias-only rule, at about 28 s instead of about 23 s.
 
-## Questions for the author
+## Known limitations
 
-1. Which buffer does a new vector go into: the assigned phase or the pacer's expected phase? How are the buffers initialised?
-2. What hop or inference rate do they use on Android, and do they compensate for window latency?
-3. Focus-circle parameters: shrink and regrowth rates, minimum radius, and whether holds count.
-4. Head training details (epochs, class balancing). Did they drop ESC-50's `breathing` class?
-5. Is the code or the `.tflite` head shareable? Are the Godot plugin and the Android microphone settings (AGC/noise suppression on or off?) available?
+* **Dataset licence:** `Breathing-Classification` has no licence file, so use it for internal experiments only. ESC-50 is CC BY-NC.
+* **Small data:** about 1000 clips and 44 min from 8 sessions, probably 1–3 speakers, desktop microphones. Expect a domain shift with VR or headset microphones close to the mouth. Breeze 2 also found a difference between headphone and smartphone microphones: on smartphones, exhale detection was better and inhale detection worse.
+* **Simulated breaths are short:** the clips last about 2–2.5 s, shorter than real paced breaths, so the stream numbers are only useful for comparing variants. For real numbers, record with `play.py --record` and annotate.
+* **No speech in the negatives,** so the "talking" exploit is only approximated.
+* **Airflow exhalations are missing.** Breeze 2 added exhalations blown at the microphone as their own data subset. Our data doesn't have them, and VR headset microphones would be strongly affected by this.
+* **No model ensemble or threshold tuning.** Breeze 2 picked the best 3 of 1000 trained models. Here a single model is trained and nothing is tuned.
 
-## Sources checked
+## Questions for the BotB author (Waded Oudhuis; GALA corresponding author: Rafael Bidarra)
 
-* BotB paper draft: read in full.
-* Breeze 2: abstract and indexed text ([JMIR](https://games.jmir.org/2022/3/e39186), [PMC9428773](https://pmc.ncbi.nlm.nih.gov/articles/PMC9428773/)). The full text was not reachable from this environment.
-* Breeze 1: Shih et al., *Breeze: Smartphone-based Acoustic Real-time Detection of Breathing Phases for a Gamified Biofeedback Breathing Training*, IMWUT 3(4):152, 2019. Not yet read.
-* [Breathing-Classification](https://github.com/tomaszsankowski/Breathing-Classification): inspected and used.
-* [ESC-50](https://github.com/karolpiczak/ESC-50): used.
-* YAMNet TFLite: `google/yamnet/tfLite/tflite/1` on Kaggle Models (Apache-2.0).
+1. Window length: are the 0.975 s windows really what runs in the game, or do you use Breeze 2's 0.195 s tiled snippets? How often does inference run on Android?
+2. Which prototype buffer does a new vector join, the assigned phase or the expected phase? How do the buffers start?
+3. Head training: activation, class balancing, epochs. Did you remove ESC-50's breathing class? Do you use a threshold rule or argmax?
+4. Focus circle: shrink rate, how lenient it is (regrowth?), whether holds count, and how fast the "detection off" mode shrinks.
+5. Can you share the code, the `.tflite` head, or the Godot/Android plugin? Which microphone settings do you use (automatic gain control and noise suppression on or off)?
+6. Do you have recordings or detection accuracy from the 7-day playtest, and is the 28-day State-MAAS study running?
+
+## Sources
+
+* BotB-BSG draft and BotB-GALA (CCIS 3234): both read in full.
+* Breeze 2 (JMIR Serious Games 2022): read in full. It has no code or data release; its only code link is YAMNet.
+* Breeze 1: Shih et al., IMWUT 3(4), 2019, [doi:10.1145/3369835](https://doi.org/10.1145/3369835). Its data set is the base of Breeze 2's. Not read.
+* Lukic et al. 2021, JMIR Serious Games 9(1):e22802: Breeze physiological study. Cited by GALA. Not read.
+* VR breathing work cited by GALA: Miner et al. 2024 (CHI, *Stairway to Heaven*, VR with a respiration sensor) and Rockstroh et al. 2021 (*Flowborne VR*; tracks breathing with a VR controller on the belly). Not read in full.
+* [Breathing-Classification](https://github.com/tomaszsankowski/Breathing-Classification) (inspected and used), [ESC-50](https://github.com/karolpiczak/ESC-50) (used), and YAMNet TFLite `google/yamnet/tfLite/tflite/1` on Kaggle Models (Apache-2.0).

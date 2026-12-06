@@ -11,7 +11,7 @@ from typing import Callable
 
 import numpy as np
 
-from .audio import SR, WINDOW_SAMPLES
+from .audio import SR, WINDOW_SAMPLES, to_yamnet_input
 from .head import DenseHead
 from .phases import Phase
 from .postprocess import PhasePostProcessor
@@ -35,20 +35,24 @@ class BreathDetector:
         expected_fn: Callable[[float], Phase | None] | None = None,
         hop_s: float = 0.25,
         latency_compensation: bool = True,
+        input_s: float = WINDOW_SAMPLES / SR,
     ):
         """latency_compensation: a 0.975 s window describes the past ~1 s, so compare it to
         the pacer phase at the window *centre* (t - 0.49 s) instead of 'now'.
-        Not mentioned in the paper; switchable for comparison."""
+        Not mentioned in the paper; switchable for comparison.
+        input_s: audio per decision. 0.975 = Breath of the Bow as written; 0.195 = Breeze 2
+        (snippet tiled x5 to fill YAMNet's input -> ~5x lower detection latency)."""
         self.embedder, self.head, self.post = embedder, head, post
         self.expected_fn = expected_fn
         self.hop = int(round(hop_s * SR))
+        self.win = min(WINDOW_SAMPLES, int(round(input_s * SR)))
         self.latency_compensation = latency_compensation
         self.reset()
 
     def reset(self) -> None:
         self._buf = np.zeros(0, np.float32)
         self._n = 0                 # total samples received
-        self._next_at = WINDOW_SAMPLES
+        self._next_at = self.win
         self.post.reset()
 
     def push(self, chunk_16k: np.ndarray) -> list[Frame]:
@@ -57,9 +61,9 @@ class BreathDetector:
         frames = []
         while self._n >= self._next_at:
             end = len(self._buf) - (self._n - self._next_at)
-            w = self._buf[end - WINDOW_SAMPLES:end]
+            w = to_yamnet_input(self._buf[end - self.win:end])
             t_end = self._next_at / SR
-            t = t_end - WINDOW_SAMPLES / SR / 2 if self.latency_compensation else t_end
+            t = t_end - self.win / SR / 2 if self.latency_compensation else t_end
             expected = self.expected_fn(t) if self.expected_fn else None
             p = self.head.predict_proba(self.embedder.embed_window(w))
             phase = self.post.step(p, expected, t)

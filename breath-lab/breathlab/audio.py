@@ -37,3 +37,19 @@ def frame(x: np.ndarray, hop_samples: int, window: int = WINDOW_SAMPLES, pad_sho
     n = 1 + (len(x) - window) // hop_samples
     idx = np.arange(window)[None, :] + hop_samples * np.arange(n)[:, None]
     return x[idx].astype(np.float32)
+
+
+def to_yamnet_input(x: np.ndarray) -> np.ndarray:
+    """Make a 15600-sample YAMNet input from audio of any length.
+
+    * exactly 0.975 s -> unchanged (Breath of the Bow, as written)
+    * shorter        -> tiled (repeated) to fill the window, as Breeze 2 does with
+      0.195 s snippets (3120 samples x 5): "we then concatenated this snippet to arrive
+      at the total input for YAMNet" (Lukic et al. 2022, Preprocessing)
+    * longer         -> the last 15600 samples
+    """
+    x = np.asarray(x, np.float32)
+    if len(x) >= WINDOW_SAMPLES:
+        return x[-WINDOW_SAMPLES:]
+    reps = int(np.ceil(WINDOW_SAMPLES / len(x)))
+    return np.tile(x, reps)[:WINDOW_SAMPLES]

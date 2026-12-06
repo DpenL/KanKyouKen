@@ -30,28 +30,51 @@ def write(name, rows, made_by):
 
 
 CLASSES = ["inhale", "exhale", "none"]
+VARIANTS = {  # tag -> (label, seconds of audio per decision, training recipe)
+    "w975_botb": ("0.975 s windows, balanced, ReLU (BotB as written)", 0.975, "botb"),
+    "w975_breeze2": ("0.975 s windows, unbalanced, swish", 0.975, "breeze2"),
+    "s195_botb": ("0.195 s snippets, balanced, ReLU", 0.195, "botb"),
+    "s195_breeze2": ("0.195 s snippets, unbalanced, swish (Breeze 2 recipe)", 0.195, "breeze2"),
+}
 
-loso = json.loads((ARTIFACTS / "loso.json").read_text())
-write("loso", [{"session": r["session"].removeprefix("breath:"), "esc_fold": r["esc_fold"],
-                "windows": r["windows"], "balanced_accuracy": r["balanced_accuracy"],
-                "esc_false_breath_rate": r["esc_false_breath_rate"]} for r in loso],
-      "scripts/train_head.py --cv (leave-one-session-out)")
+rows = []
+for tag, (label, inp, recipe) in VARIANTS.items():
+    for r in json.loads((ARTIFACTS / f"loso_{tag}.json").read_text()):
+        rows.append({"variant": tag, "variant_label": label, "session": r["session"].removeprefix("breath:"),
+                     "esc_fold": r["esc_fold"], "windows": r["windows"],
+                     "balanced_accuracy": r["balanced_accuracy"],
+                     "balanced_accuracy_thr03": r["balanced_accuracy_thr03"],
+                     "esc_false_breath_rate": r["esc_false_breath_rate"]})
+write("loso", rows, "scripts/train_head.py --cv --recipe <recipe> --emb <file> --tag <variant>")
 
-tr = json.loads((ARTIFACTS / "train_report.json").read_text())
+rows = []
+for tag, (label, inp, recipe) in VARIANTS.items():
+    tr = json.loads((ARTIFACTS / f"train_report_{tag}.json").read_text())
+    t = next(r for r in tr["reports"] if r["name"].startswith("TEST"))
+    rows.append({"variant": tag, "variant_label": label, "input_s": inp, "recipe": recipe,
+                 "test_balanced_accuracy": t["balanced_accuracy"],
+                 "test_balanced_accuracy_thr03": t["balanced_accuracy_thr03"],
+                 "test_esc_false_breath_rate": t["esc_false_breath_rate"], "test_windows": t["windows"]})
+write("variants", rows, "scripts/train_head.py --recipe <recipe> --emb <file> --tag <variant> (held-out groups: "
+      + ", ".join(tr["test_groups"]) + ")")
+
+tr = json.loads((ARTIFACTS / "train_report_w975_botb.json").read_text())
 test = next(r for r in tr["reports"] if r["name"].startswith("TEST"))
 write("test_confusion", [{"true_class": c, **{f"pred_{p}": test["confusion"][i][j] for j, p in enumerate(CLASSES)}}
                          for i, c in enumerate(CLASSES)],
-      f"scripts/train_head.py (held-out groups: {', '.join(tr['test_groups'])})")
+      "scripts/train_head.py --tag w975_botb (held-out test set)")
 
-COND_IDS = ["raw", "bias", "proto_assigned", "proto_expected", "proto_assigned_hold"]  # CONDITIONS order
-SCEN = {"lag0": "Player on time", "lag1": "Player 1 s late", "nocomp": "On time, no latency compensation"}
+SCEN = {"w975_botb": "0.975 s windows (BotB as written), player on time",
+        "w975_botb_lag1": "0.975 s windows, player 1 s late",
+        "s195_botb": "0.195 s snippets, balanced head",
+        "s195_breeze2": "0.195 s snippets, Breeze 2 recipe"}
 rows = []
 for key, label in SCEN.items():
-    d = json.loads((ARTIFACTS / f"ablation_{key}.json").read_text())
-    for cid, r in zip(COND_IDS, d["rows"]):
-        rows.append({"scenario_id": key, "scenario": label, "condition_id": cid,
-                     "sessions": d["args"]["sessions"], **r})
-write("ablation", rows, "scripts/evaluate_stream.py --out ... (default, --lag 1.0, --no-latency-comp)")
+    d = json.loads((ARTIFACTS / f"stream_{key}.json").read_text())
+    for r in d["rows"]:
+        rows.append({"scenario_id": key, "scenario": label, "sessions": d["args"]["sessions"],
+                     "decision_every_s": d["args"]["hop"], **r})
+write("ablation", rows, "scripts/evaluate_stream.py --tag <variant> [--lag 1.0] [--input-s 0.195 --hop 0.195] --out ...")
 
 e = np.load(DATA / "embeddings.npz")
 win = Counter(zip(np.where(np.char.startswith(e["sources"].astype(str), "esc50"), "ESC-50", "Breathing-Classification"),

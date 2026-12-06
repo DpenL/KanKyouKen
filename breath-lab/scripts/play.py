@@ -42,7 +42,11 @@ def main():
     ap.add_argument("--store", default="assigned", choices=["assigned", "expected"])
     ap.add_argument("--exhale-hold", type=float, default=0.0)
     ap.add_argument("--focus-seconds", type=float, default=FocusConfig.match_seconds_to_min)
-    ap.add_argument("--hop", type=float, default=0.25)
+    ap.add_argument("--hop", type=float, default=None, help="default: 0.25 s, or the snippet length")
+    ap.add_argument("--input-s", type=float, default=0.975, help="0.195 = Breeze-2 snippets")
+    ap.add_argument("--head", default=None, help="head JSON (default: head_all.json, else head_w975_botb.json)")
+    ap.add_argument("--breeze-rule", action="store_true",
+                    help="use Breeze 2's decision (threshold 0.3 + 300 ms exhale hold) instead of BotB's")
     ap.add_argument("--from-wav")
     ap.add_argument("--realtime", action="store_true", help="with --from-wav: play at real speed")
     ap.add_argument("--record")
@@ -50,11 +54,18 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
 
-    head_path = MODELS / "head_all.json" if (MODELS / "head_all.json").exists() else MODELS / "head.json"
+    if a.head:
+        from pathlib import Path
+        head_path = Path(a.head)
+    else:
+        head_path = next(p for p in (MODELS / "head_all.json", MODELS / "head_w975_botb.json", MODELS / "head.json")
+                         if p.exists())
     pattern = BreathPattern.parse(a.pattern)
-    det = BreathDetector(YamnetEmbedder(), DenseHead.load(head_path),
-                         PhasePostProcessor(PostProcConfig(store=a.store, exhale_hold_s=a.exhale_hold)),
-                         expected_fn=lambda t: pattern.at(t)[1], hop_s=a.hop)
+    cfg = (PostProcConfig(use_bias=False, use_prototypes=False, decision="threshold", exhale_hold_s=0.3)
+           if a.breeze_rule else PostProcConfig(store=a.store, exhale_hold_s=a.exhale_hold))
+    hop = a.hop if a.hop is not None else (a.input_s if a.input_s < 0.975 else 0.25)
+    det = BreathDetector(YamnetEmbedder(), DenseHead.load(head_path), PhasePostProcessor(cfg),
+                         expected_fn=lambda t: pattern.at(t)[1], hop_s=hop, input_s=a.input_s)
     rng = np.random.default_rng(a.seed)
     focus = FocusCircle(FocusConfig(match_seconds_to_min=a.focus_seconds))
     hits, shots = 0, 0

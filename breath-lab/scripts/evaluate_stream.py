@@ -27,12 +27,15 @@ from breathlab.phases import Phase
 from breathlab.postprocess import PhasePostProcessor, PostProcConfig
 from breathlab.yamnet import YamnetEmbedder
 
-CONDITIONS = {
-    "raw argmax (no game context)": None,
-    "bias only (x1.3/x0.85, argmax)": PostProcConfig(use_prototypes=False),
-    "bias + prototypes, store=assigned": PostProcConfig(store="assigned"),
-    "bias + prototypes, store=expected": PostProcConfig(store="expected"),
-    "bias + proto(assigned) + exhale hold 1s": PostProcConfig(store="assigned", exhale_hold_s=1.0),
+CONDITIONS = {  # id -> (label, config); None = plain argmax of the head
+    "raw": ("raw argmax (no game context)", None),
+    "breeze_thr": ("Breeze 2 rule: threshold 0.3", PostProcConfig(use_bias=False, use_prototypes=False,
+                                                                    decision="threshold")),
+    "breeze_full": ("Breeze 2 rule + 300 ms exhale hold", PostProcConfig(use_bias=False, use_prototypes=False,
+                                                                         decision="threshold", exhale_hold_s=0.3)),
+    "bias": ("bias only (x1.3/x0.85, argmax)", PostProcConfig(use_prototypes=False)),
+    "proto_assigned": ("bias + prototypes, store=assigned", PostProcConfig(store="assigned")),
+    "proto_expected": ("bias + prototypes, store=expected", PostProcConfig(store="expected")),
 }
 
 
@@ -103,6 +106,8 @@ def main():
     ap.add_argument("--sessions", type=int, default=12)
     ap.add_argument("--cycles", type=int, default=10)
     ap.add_argument("--hop", type=float, default=0.25)
+    ap.add_argument("--input-s", type=float, default=0.975, help="audio per decision; 0.195 = Breeze 2 snippets")
+    ap.add_argument("--tag", default="w975_botb", help="use models/head_<tag>.json + split_<tag>.json")
     ap.add_argument("--lag", type=float, default=0.0, help="player lags the pacer by this (s)")
     ap.add_argument("--no-latency-comp", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
@@ -110,11 +115,12 @@ def main():
     a = ap.parse_args()
 
     rng = np.random.default_rng(a.seed)
-    split = json.loads((MODELS / "split.json").read_text())
+    sfx = f"_{a.tag}" if a.tag else ""
+    split = json.loads((MODELS / f"split{sfx}.json").read_text())
     clips = load_clips(split)
     print({k: len(v) for k, v in clips.items()}, "held-out clips")
-    det = BreathDetector(YamnetEmbedder(), DenseHead.load(MODELS / "head.json"), PhasePostProcessor(),
-                         hop_s=a.hop, latency_compensation=not a.no_latency_comp)
+    det = BreathDetector(YamnetEmbedder(), DenseHead.load(MODELS / f"head{sfx}.json"), PhasePostProcessor(),
+                         hop_s=a.hop, latency_compensation=not a.no_latency_comp, input_s=a.input_s)
     pacer44 = BreathPattern.parse("4-4")
     lagN = int(a.lag * SR)
 
@@ -141,7 +147,7 @@ def main():
           f"{'exploit match':>13s} {'t_focus expl.':>13s} {'silent match':>12s}"
     print("\n" + hdr + "\n" + "-" * len(hdr))
     table = []
-    for name, cfg in CONDITIONS.items():
+    for cid, (name, cfg) in CONDITIONS.items():
         row = {}
         for kind, rs in runs.items():
             acc, match, tf = [], [], []
@@ -153,13 +159,13 @@ def main():
                 tf.append(focus_time(pred, expected, a.hop))
             row[kind] = (np.mean(acc), np.mean(match), np.median(tf))
         f, e, si = row["follower"], row["exploit"], row["silent"]
-        table.append({"condition": name, "follower_acc": f[0], "follower_match": f[1], "t_focus_follower_s": f[2],
+        table.append({"condition_id": cid, "condition": name, "follower_acc": f[0], "follower_match": f[1], "t_focus_follower_s": f[2],
                       "exploit_match": e[1], "t_focus_exploit_s": e[2], "silent_match": si[1]})
         print(f"{name:42s} {f[0]:12.3f} {f[1]:14.3f} {f[2]:11.1f}s {e[1]:13.3f} {e[2]:12.1f}s {si[1]:12.3f}")
     if a.out:
         def clean(v):
             return None if isinstance(v, float) and not np.isfinite(v) else round(float(v), 4)
-        rows = [{k: (v if k == "condition" else clean(v)) for k, v in r.items()} for r in table]
+        rows = [{k: (v if k.startswith("condition") else clean(v)) for k, v in r.items()} for r in table]
         Path(a.out).write_text(json.dumps({"args": vars(a), "rows": rows}, indent=1))
     print("\nfollower acc   = frame accuracy vs ground truth (all 3 classes)")
     print("match          = share of inhale/exhale pacer frames where detection == pacer (higher is better "
