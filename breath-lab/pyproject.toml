@@ -14,6 +14,8 @@ dependencies = [
 [project.optional-dependencies]
 live = ["sounddevice>=0.4"]
 dev = ["pytest>=7"]
+# only for comparing with the breathing-classification-v2 transformer (scripts/eval_continuous.py)
+compare = ["torch>=2.6", "torchaudio>=2.6"]
 
 [tool.setuptools]
 packages = ["breathlab"]

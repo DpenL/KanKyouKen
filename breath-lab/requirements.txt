@@ -4,5 +4,8 @@ soundfile>=0.12
 scikit-learn>=1.7
 ai-edge-litert>=1.0
 pytest>=7
-# optional, for scripts/live_mic.py:
+# optional, live microphone (scripts/play.py, scripts/serve.py --source mic):
 # sounddevice>=0.4
+# optional, v2 transformer comparison (scripts/eval_continuous.py):
+# torch>=2.6
+# torchaudio>=2.6
