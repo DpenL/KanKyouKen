@@ -167,3 +167,15 @@ def test_eval_continuous_on_labelled_recording(breath_wav, tmp_path):
     r = {x["method"]: x for x in res["results"]}["w975_botb:argmax"]
     assert r["chunks"] == int(breath_wav["seconds"] / 0.2) - 4
     assert r["aligned"]["balanced_accuracy"] > 0.4   # real breath clips the head was trained on
+
+
+@real_audio
+def test_build_embeddings_v2_layout(breath_wav, tmp_path):
+    v2 = tmp_path / "v2"
+    (v2 / "breathing_model" / "data").mkdir(parents=True)
+    (v2 / "breathing_model" / "data" / "split").symlink_to(breath_wav["split"])
+    out = tmp_path / "e.npz"
+    run(SCRIPTS / "build_embeddings_v2.py", "--v2", v2, "--split", "split", "--input-s", "0.975", "--out", out)
+    d = np.load(out)
+    assert d["X"].shape[1] == 1024 and len(d["X"]) == len(d["y"]) == len(d["groups"])
+    assert set(d["y"].tolist()) == {0, 1, 2} and set(d["groups"].tolist()) == {"Test"}
