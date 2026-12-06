@@ -8,6 +8,7 @@ Test bench for **microphone-based breathing-phase detection** (inhale / exhale /
 
 This is an independent reimplementation built from the papers' text. It is **not** the authors' code: neither paper publishes code or training data.
 
+**Local session / next steps:** [docs/START_HERE.md](docs/START_HERE.md) (repo split, integration branch, review list).
 **Reviewing the state:** start with [docs/REVIEW.md](docs/REVIEW.md) (bottom line, claims with evidence, leads, decisions).
 **Detectors:** [docs/DETECTORS.md](docs/DETECTORS.md) (one interface; v2, YAMNet heads or your own class in every tool). **Hardware test:** [docs/CAMPUS_TEST.md](docs/CAMPUS_TEST.md).
 
