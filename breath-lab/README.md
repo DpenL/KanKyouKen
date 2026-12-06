@@ -124,6 +124,12 @@ What this shows, on this small dataset:
 5. Can you share the code, the `.tflite` head, or the Godot/Android plugin? Which microphone settings do you use (automatic gain control and noise suppression on or off)?
 6. Do you have recordings or detection accuracy from the 7-day playtest, and is the 28-day State-MAAS study running?
 
+## To-dos (as of 6 Dec 2026)
+
+* **Project owner:** sketch the use cases (headset, seated or moving, shared room or not, one game or a shared breathing layer). Contact the authors with the questions above. Decide where live tests run (laptop via Remote Control, or run `play.py --record` locally). Record paced breathing through the target headset microphone.
+* **Bench (next):** test the live mic loop and measure delay on a real device. Retrain and re-evaluate on headset recordings, with speech and room noise added as negatives. Optionally add a Breeze-style ensemble and threshold tuning. Port to the chosen engine once use cases are fixed.
+* **Authors (if willing):** code, the `.tflite` head or the plugin; playtest recordings or accuracy numbers.
+
 ## Sources
 
 * BotB-BSG draft and BotB-GALA (CCIS 3234): both read in full.
