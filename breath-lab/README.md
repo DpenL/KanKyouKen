@@ -8,6 +8,8 @@ Test bench for **microphone-based breathing-phase detection** (inhale / exhale /
 
 This is an independent reimplementation built from the papers' text. It is **not** the authors' code: neither paper publishes code or training data.
 
+**Using it from a game:** `scripts/serve.py` streams debounced breath events (`phase`, `breath`, per-frame level) as JSON over localhost UDP, from the microphone or from a scripted `fake` source that needs no model. See [docs/PROTOCOL.md](docs/PROTOCOL.md), the Unity reference receiver in `integration/unity/`, and the handoff for game integration in [docs/HANDOFF.md](docs/HANDOFF.md).
+
 ## Pipeline
 
 ```
