@@ -8,9 +8,11 @@ This brief is for a Claude Code session running locally next to the game reposit
 
 The pieces:
 
-* **Detector:** microphone at 16 kHz → YAMNet (pretrained, TFLite) → a small dense head → p(inhale, exhale, none) → post-processing that can use the phase the game expects. Two variants:
-  * 0.975 s windows (the BotB paper as written)
-  * 0.195 s snippets (Breeze 2)
+* **Detectors, pluggable** (`docs/DETECTORS.md`; every tool takes `--detector <spec>`):
+  * `v2`: the breathing-classification-v2 transformer (Szymański et al. 2026, MIT) as ONNX. Best on real recordings of unseen people so far (0.71 balanced accuracy, 0.1 s lag). Runs on Windows with onnxruntime only.
+  * `yamnet:<tag>`: YAMNet (TFLite) + a small dense head, the Breath of the Bow / Breeze 2 rebuild, with 0.975 s windows or 0.195 s snippets. 0.37–0.59 balanced accuracy on the same recordings.
+  * `py:module:Class`: anything else (a belt, another model) without touching breathlab.
+  * The same post-processing rules apply to all of them (`breathlab/pipeline.py`): argmax, Breeze 2 threshold/hold, or BotB's expected-phase bias.
 * **`breathlab/events.py`:** turns noisy frames into gameplay events. It debounces phase changes and back-dates them to when they began, and reports breath cycles with their rate. It does not care where the samples come from.
 * **`scripts/serve.py`:** a bridge that streams those events as JSON over localhost UDP. Sources:
   * `fake`: scripted breathing, needs only numpy. **Use this for all integration work.**
@@ -20,8 +22,8 @@ The pieces:
 
 Known numbers, so expectations are right:
 
-* About 75% balanced accuracy on unseen desktop-mic sessions, from a small public dataset of probably 1–3 speakers. Headset microphones have not been tested.
-* Delay: about 0.5 s (0.975 s windows) or about 0.1 s (0.195 s), plus 0.2 s of debounce.
+* On 120 one-minute recordings of 10 unseen people (desktop/laptop mics, belt-labelled): v2 gets 0.71 balanced accuracy and a breath-rate error of about 2 bpm; the YAMNet heads get 0.37–0.59 and 6–7 bpm. Headset microphones and VR movement noise have not been tested (campus test: `docs/CAMPUS_TEST.md`).
+* Delay: lag of the detector (v2 0.1 s; YAMNet 0.49 s or 0.1 s) + 0.2 s debounce + compute (v2 about 55–75 ms per decision on one or two CPU threads here).
 * The live microphone loop has never run on real hardware; the cloud machine it was built on had no audio device.
 
 The project owner will tune and calibrate input in the lab. **Your focus is the game side: a clean breath service, mechanics that use it, and logging.** Assume the input will change: microphone variants, maybe a belt or a controller resting on the belly.
@@ -31,17 +33,17 @@ The project owner will tune and calibrate input in the lab. **Your focus is the 
 ```bash
 git clone -b ccr-b0c24ce9-n0rxkc https://github.com/DpenL/KanKyouKen && cd KanKyouKen/breath-lab
 python -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
-python -m pytest                                   # 29 tests; the YAMNet smoke test skips without the model
+python -m pytest                                   # model tests skip until the models exist
 python scripts/serve.py --source fake --print      # watch the messages; Ctrl+C to stop
 ```
 
-The fake source needs no model and no data. For the real microphone later:
+The fake source needs no model and no data. For the real microphone:
 
-1. Run `pip install -e ".[live]"`, then `python scripts/fetch_assets.py`.
-2. The script downloads YAMNet from Kaggle Models. If the download is refused, a Kaggle login may be needed.
-3. Then run `build_embeddings.py` and `train_head.py --all --recipe botb` (writes `models/head_all.json`, which `serve.py` picks up). The trained head goes to `models/`, which is git-ignored.
-4. Start the bridge with `serve.py --source mic`.
-5. The training data has no licence, so keep it and the models out of the game repo.
+1. `pip install -e ".[live]"` (sounddevice + soxr; devices that only offer 48 kHz are resampled).
+2. Get `models/v2_transformer.onnx` as in `docs/DETECTORS.md` (one 74 MB checkpoint download + `scripts/export_v2_onnx.py`).
+3. `python scripts/mic_check.py --list`, then `python scripts/serve.py --source mic --device <id>`.
+4. YAMNet heads (optional, not on Windows as far as we know): `fetch_assets.py`, `build_embeddings.py`, `train_head.py` as in the README.
+5. Keep data and models out of the game repo: the v1 training data has no licence, and the v2 weights are MIT (keep the notice if you ship them).
 
 ## 3. Your steps
 

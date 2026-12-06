@@ -53,3 +53,19 @@ def to_yamnet_input(x: np.ndarray) -> np.ndarray:
         return x[-WINDOW_SAMPLES:]
     reps = int(np.ceil(WINDOW_SAMPLES / len(x)))
     return np.tile(x, reps)[:WINDOW_SAMPLES]
+
+
+def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
+    x = np.asarray(x, dtype=np.float32)
+    if x.ndim == 2:
+        x = x.mean(axis=1)
+    if sr_in == sr_out:
+        return x
+    g = gcd(sr_in, sr_out)
+    return resample_poly(x, sr_out // g, sr_in // g).astype(np.float32)
+
+
+def load_wav_at(path, sr_out: int) -> np.ndarray:
+    """Mono float32 at the sample rate a detector expects."""
+    x, sr = sf.read(str(path), dtype="float32", always_2d=False)
+    return resample(x, sr, sr_out)

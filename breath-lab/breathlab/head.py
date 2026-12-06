@@ -22,6 +22,7 @@ class DenseHead:
     W2: np.ndarray  # (32, 3)
     b2: np.ndarray  # (3,)
     activation: str = "relu"  # "relu" | "swish"
+    input_s: float | None = None  # seconds of audio per YAMNet input it was trained on (0.975, or 0.195 tiled)
 
     def hidden(self, e: np.ndarray) -> np.ndarray:
         z = e @ self.W1 + self.b1
@@ -47,13 +48,16 @@ class DenseHead:
         d = {k: getattr(self, k).tolist() for k in ("W1", "b1", "W2", "b2")}
         d["classes"] = ["inhale", "exhale", "none"]
         d["activation"] = [self.activation, "softmax"]
+        if self.input_s is not None:
+            d["input_s"] = self.input_s
         Path(path).write_text(json.dumps(d))
 
     @classmethod
     def load(cls, path: str | Path) -> "DenseHead":
         d = json.loads(Path(path).read_text())
         act = d.get("activation", ["relu"])[0]
-        return cls(*(np.asarray(d[k], np.float32) for k in ("W1", "b1", "W2", "b2")), activation=act)
+        return cls(*(np.asarray(d[k], np.float32) for k in ("W1", "b1", "W2", "b2")), activation=act,
+                   input_s=d.get("input_s"))
 
 
 def train_head(X, y, Xval, yval, activation="swish", class_weight=None, lr=1e-3, batch=32,

@@ -5,16 +5,19 @@ arXiv:2611.16710; MIT licence): 60 s recordings at 44.1 kHz with inhale/exhale/s
 in samples, derived from a strain-gauge (tensometer) belt. Its `eval_unseen_people` split comes
 from 13 people that the v2 model never saw, and that our YAMNet heads never saw either.
 
-  python scripts/eval_continuous.py --v2 /path/to/breathing-classification-v2 [--limit 10]
+  python scripts/eval_continuous.py --v2 /path/to/breathing-classification-v2 [--limit 10] \
+      [--detectors v2 yamnet:w975_botb py:my.module:MyDetector] [--rules argmax thr03 breeze]
 
-Protocol (same as the v2 authors' offline script): stream 0.2 s chunks; ground truth per chunk
-is the majority label in it. Each method decides once per chunk, using only past audio.
-  * v2 transformer: last 3.5 s of audio -> mel -> model, mean of the last 0.2 s of frame probs.
-  * ours: the last 0.975 s (or 0.195 s, tiled) of audio -> YAMNet -> head.
-Two scorings:
-  * causal:  decision at chunk k vs truth of chunk k (what a game sees "now"),
-  * aligned: decision vs truth at the time it describes (our windows describe their centre,
-             0.49 s / 0.1 s back), i.e. accuracy ignoring the detector's lag.
+Any detector spec works (docs/DETECTORS.md). Every detector is streamed the same way: the
+recording is fed in 0.2 s chunks at the detector's own sample rate; it emits Decisions with
+the time they describe (t) and the time they became available (t_emit). Each rule
+(breathlab/pipeline.py) turns the probabilities into phases; method id = "<detector>:<rule>".
+
+Protocol (as in the v2 authors' offline script): ground truth per 0.2 s chunk is the majority
+label in it. Decisions use only past audio.
+  * causal:  decision vs truth of the chunk holding its newest audio (what a game sees "now"),
+  * aligned: decision vs truth at the time it describes (t = t_emit - lag; YAMNet windows
+             describe their centre, v2 the middle of its last 0.2 s), i.e. ignoring the lag.
 Breath counts: both prediction and truth go through the same BreathTracker (0.2 s debounce);
 we compare confirmed inhale onsets per recording.
 Chunks before 1.0 s are skipped for every method, so all have some context.
@@ -32,11 +35,8 @@ from collections import defaultdict
 import numpy as np
 import soundfile as sf
 from _common import ARTIFACTS, MODELS
-from breathlab.audio import SR, to_yamnet_input
 from breathlab.events import BreathTracker, TrackerConfig
-from breathlab.head import DenseHead
 from breathlab.phases import Phase
-from scipy.signal import resample_poly
 from sklearn.metrics import balanced_accuracy_score, confusion_matrix
 
 SR44 = 44100
@@ -81,10 +81,6 @@ def tracker_onsets(pred, t0, dt):
     return n
 
 
-def thr_rule(P, thr=0.3):
-    return np.where(P[:, 1] >= thr, 1, np.where(P[:, 0] >= thr, 0, 2))
-
-
 def summarize(y, pred):
     cm = confusion_matrix(y, pred, labels=[0, 1, 2])
     rec = cm.diagonal() / np.maximum(cm.sum(1), 1)
@@ -94,89 +90,99 @@ def summarize(y, pred):
             "recall_none": round(float(rec[2]), 4), "confusion": cm.tolist()}
 
 
+DEFAULT_DETECTORS = ["yamnet:w975_botb", "yamnet:w975_breeze2", "yamnet:s195_botb", "yamnet:s195_breeze2", "v2"]
+
+
+def stream(det, x, chunk_s=CHUNK_S):
+    det.reset()
+    step = int(round(chunk_s * det.sample_rate))
+    out = []
+    for i in range(0, len(x), step):
+        out += det.push(x[i:i + step])
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--v2", required=True, help="path to a breathing-classification-v2 checkout")
+    ap.add_argument("--v2", required=True, help="path to a breathing-classification-v2 checkout (the data)")
     ap.add_argument("--split", default="eval_unseen_people")
-    ap.add_argument("--heads", nargs="*", default=["w975_botb", "w975_breeze2", "s195_botb", "s195_breeze2"])
-    ap.add_argument("--no-v2", action="store_true")
+    ap.add_argument("--detectors", nargs="+", default=None,
+                    help=f"detector specs (default: {' '.join(DEFAULT_DETECTORS)}; v2 only if exported)")
+    ap.add_argument("--rules", nargs="+", default=["argmax", "thr03"], choices=["argmax", "thr03", "breeze"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--out", default=str(ARTIFACTS / "continuous_eval.json"))
     a = ap.parse_args()
 
-    from breathlab.yamnet import YamnetEmbedder
+    from breathlab.audio import resample
+    from breathlab.detectors import make_detector
+    from breathlab.pipeline import make_post
+    specs = a.detectors or [d for d in DEFAULT_DETECTORS if d != "v2" or (MODELS / "v2_transformer.onnx").exists()]
+    dets = [make_detector(sp) for sp in specs]
+    names = [d.name for d in dets]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"detector names must be unique, got {names} (add name=... to a spec)")
     pairs = load_pairs(os.path.join(a.v2, "breathing_model", "data", a.split), a.limit)
-    heads = {t: DenseHead.load(next(p for p in (MODELS / f"head_{t}.json", MODELS / f"head_all_{t}.json")
-                                    if p.exists())) for t in a.heads}
-    input_s = {t: (0.195 if t.startswith("s195") else 0.975) for t in a.heads}  # tags start with s195/w975
-    emb = YamnetEmbedder()
-    v2 = None
-    if not a.no_v2:
-        from breathlab.v2_transformer import V2Detector
-        v2 = V2Detector(os.path.join(a.v2, "breathing_model", "model", "transformer", "best_models",
-                                     "best_model_epoch_31.pth"))
-    methods = [f"{t}:{r}" for t in a.heads for r in ("argmax", "thr03")] + ([] if v2 is None else ["v2:argmax"])
-    lag = {m: (input_s[m.split(":")[0]] / 2 if not m.startswith("v2") else CHUNK_S / 2) for m in methods}
+    methods = [f"{d.name}:{r}" for d in dets for r in a.rules]
+    lag = {f"{d.name}:{r}": d.lag_s for d in dets for r in a.rules}
     rows = defaultdict(lambda: {"y_causal": [], "y_aligned": [], "pred": [], "spk": []})
-    counts, secs = [], defaultdict(float)
+    counts, secs, ndec = [], defaultdict(float), defaultdict(int)
     t_start = time.time()
     for i, (wav, csv) in enumerate(pairs):
         x44, sr = sf.read(wav, dtype="float32", always_2d=True)
         assert sr == SR44, (wav, sr)
         x44 = x44.mean(1)
-        x16 = resample_poly(x44, 160, 441).astype(np.float32)
         n = len(x44) // CHUNK44
         y = chunk_truth(csv, n)
-        ks = range(int(START_S / CHUNK_S) - 1, n)
-        per = {}
-        for s_in in sorted(set(input_s.values())):
-            t0 = time.perf_counter()
-            win = int(round(s_in * SR))
-            E = np.stack([emb.embed_window(to_yamnet_input(x16[max(0, (k + 1) * 3200 - win):(k + 1) * 3200]))
-                          for k in ks])
-            secs[f"yamnet_{s_in}"] += time.perf_counter() - t0
-            for t, h in heads.items():
-                if input_s[t] == s_in:
-                    P = h.predict_proba(E)
-                    per[f"{t}:argmax"], per[f"{t}:thr03"] = P.argmax(1), thr_rule(P)
-        if v2 is not None:
-            t0 = time.perf_counter()
-            per["v2:argmax"] = np.array([v2.probs(x44[:(k + 1) * CHUNK44]).argmax() for k in ks])
-            secs["v2"] += time.perf_counter() - t0
-        gt_on = tracker_onsets(y[list(ks)], 0, CHUNK_S)
+        x_at = {}
+        gt_on = tracker_onsets(y[int(START_S / CHUNK_S) - 1:], 0, CHUNK_S)
         cnt = {"file": os.path.basename(wav), "speaker": speaker_of(wav), "gt_inhale_onsets": gt_on}
-        for m, pred in per.items():
-            shift = int(round(lag[m] / CHUNK_S))
-            r = rows[m]
-            r["pred"] += pred.tolist()
-            r["y_causal"] += y[list(ks)].tolist()
-            r["y_aligned"] += [y[max(0, k - shift)] for k in ks]
-            r["spk"] += [speaker_of(wav)] * len(pred)
-            cnt[m] = tracker_onsets(pred, 0, CHUNK_S)
+        for d in dets:
+            if d.sample_rate not in x_at:
+                x_at[d.sample_rate] = resample(x44, SR44, d.sample_rate)
+            t0 = time.perf_counter()
+            decs = [dc for dc in stream(d, x_at[d.sample_rate][:n * int(round(CHUNK_S * d.sample_rate))])
+                    if dc.t_emit >= START_S - 1e-6]
+            secs[d.name] += time.perf_counter() - t0
+            ndec[d.name] += len(decs)
+            kc = [min(n - 1, int(np.ceil(dc.t_emit / CHUNK_S - 1e-6)) - 1) for dc in decs]
+            ka = [min(n - 1, max(0, int(np.floor(dc.t / CHUNK_S + 1e-6)))) for dc in decs]
+            for r in a.rules:
+                post = make_post(r)
+                pred = np.array([dc.raw if post is None else post.step(dc.p, None, dc.t) for dc in decs], int)
+                m = f"{d.name}:{r}"
+                row = rows[m]
+                row["pred"] += pred.tolist()
+                row["y_causal"] += y[kc].tolist()
+                row["y_aligned"] += y[ka].tolist()
+                row["spk"] += [speaker_of(wav)] * len(pred)
+                cnt[m] = tracker_onsets(pred, 0, d.hop_s)
         counts.append(cnt)
         print(f"[{i + 1}/{len(pairs)}] {os.path.basename(wav)}  {time.time() - t_start:.0f}s", flush=True)
 
-    dur_min = (n - len(range(0, int(START_S / CHUNK_S) - 1))) * CHUNK_S / 60  # last file; all are 60 s
+    dur_min = (n * CHUNK_S - (START_S - CHUNK_S)) / 60  # scored span of the last file; all are 60 s
     results = []
     for m in methods:
         r = rows[m]
         pred, yc, ya, spk = map(np.array, (r["pred"], r["y_causal"], r["y_aligned"], r["spk"]))
         err = np.array([c[m] - c["gt_inhale_onsets"] for c in counts])
-        res = {"method": m, "lag_s": lag[m], "chunks": int(len(pred)),
+        res = {"method": m, "detector": next(d.describe() for d in dets if m.startswith(d.name + ":")),
+               "lag_s": round(lag[m], 4), "chunks": int(len(pred)),
                "causal": summarize(yc, pred), "aligned": summarize(ya, pred),
                "per_speaker_aligned_accuracy": {s: round(float((pred[spk == s] == ya[spk == s]).mean()), 4)
                                                 for s in sorted(set(spk))},
                "breath_count_error_mean": round(float(err.mean()), 2),
                "breath_rate_mae_bpm": round(float(np.abs(err).mean() / dur_min), 2)}
         results.append(res)
-        print(f"{m:22s} aligned acc {res['aligned']['accuracy']:.3f} BA {res['aligned']['balanced_accuracy']:.3f} "
+        print(f"{m:24s} aligned acc {res['aligned']['accuracy']:.3f} BA {res['aligned']['balanced_accuracy']:.3f} "
               f"| causal acc {res['causal']['accuracy']:.3f} | rate MAE {res['breath_rate_mae_bpm']:.2f} bpm")
     out = {"split": a.split, "files": len(pairs), "speakers": len({c["speaker"] for c in counts}),
-           "chunk_s": CHUNK_S, "compute_seconds": {k: round(v, 1) for k, v in secs.items()},
+           "chunk_s": CHUNK_S, "detectors": specs, "rules": a.rules,
+           "compute_seconds": {k: round(v, 1) for k, v in secs.items()},
+           "ms_per_decision": {k: round(1000 * secs[k] / max(ndec[k], 1), 2) for k in secs},
            "results": results, "per_file_counts": counts}
     with open(a.out, "w") as fh:
         json.dump(out, fh, indent=1)
-    print("wrote", a.out, "| compute s:", out["compute_seconds"])
+    print("wrote", a.out, "| ms per decision:", out["ms_per_decision"])
 
 
 if __name__ == "__main__":

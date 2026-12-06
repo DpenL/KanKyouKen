@@ -2,9 +2,13 @@
 
   python scripts/serve.py --source fake                 # no mic, no model: scripted 4-4 breathing
   python scripts/serve.py --source fake --pattern 3-1-5 --jitter 0.3 --dropout 0.1
-  python scripts/serve.py --source mic                  # live mic + trained head (sounddevice)
+  python scripts/serve.py --source mic                  # live mic (sounddevice), default detector
+  python scripts/serve.py --source mic --detector yamnet:s195_breeze2 --rule breeze
   python scripts/serve.py --source wav --wav x.wav --realtime
   python scripts/serve.py --source fake --print         # also print every message
+
+Standalone headset (game runs on the headset, bridge on a PC):
+  python scripts/serve.py --source mic --host <headset-ip> --listen-host 0.0.0.0
 
 Sends to 127.0.0.1:9763 by default; listens on 9764 for messages from the game
 ({"type": "expect", "phase": "exhale"} tells the detector which phase the game expects).
@@ -26,13 +30,13 @@ from breathlab.phases import Phase
 
 
 class Bridge:
-    def __init__(self, host: str, port: int, listen_port: int | None, echo: bool):
+    def __init__(self, host: str, port: int, listen_port: int | None, echo: bool, listen_host: str = "127.0.0.1"):
         self.addr = (host, port)
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.rx = None
         if listen_port:
             self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.rx.bind(("127.0.0.1", listen_port))
+            self.rx.bind((listen_host, listen_port))
             self.rx.setblocking(False)
         self.echo, self.seq = echo, 0
         self.expected: Phase | None = None
@@ -105,46 +109,44 @@ def run_fake(a, br, tr):
             time.sleep(max(0.0, start + t - time.time()))
 
 
-def run_audio(a, br, tr):
-    from breathlab.audio import SR, load_wav
-    from breathlab.detector import BreathDetector
-    from breathlab.head import DenseHead
-    from breathlab.postprocess import PhasePostProcessor, PostProcConfig
-    from breathlab.yamnet import YamnetEmbedder
+def default_detector() -> str:
+    """v2 transformer if exported (best on real recordings so far), else the BotB-style YAMNet head."""
+    return "v2" if (MODELS / "v2_transformer.onnx").exists() else "yamnet:w975_botb"
 
-    head = DenseHead.load(a.head or next(p for p in (MODELS / "head_all.json", MODELS / "head_w975_botb.json")
-                                         if p.exists()))
-    cfg = (PostProcConfig(use_bias=False, use_prototypes=False, decision="threshold", exhale_hold_s=0.3)
-           if a.breeze_rule else PostProcConfig())
-    hop = a.hop or (a.input_s if a.input_s < 0.975 else 0.25)
-    det = BreathDetector(YamnetEmbedder(), head, PhasePostProcessor(cfg),
-                         expected_fn=lambda t: br.expected, hop_s=hop, input_s=a.input_s)
+
+def build_pipeline(a, expected_fn):
+    from breathlab.detectors import make_detector
+    from breathlab.pipeline import BreathPipeline, make_post
+    det = make_detector(a.detector or default_detector())
+    return BreathPipeline(det, make_post("breeze" if a.breeze_rule else a.rule), expected_fn=expected_fn)
+
+
+def run_audio(a, br, tr, pipe):
+    from breathlab.audio import load_wav_at
+    sr = pipe.sample_rate
     level = [-90.0]
 
     def handle(chunk):
         rms = float(np.sqrt(np.mean(np.square(chunk)) + 1e-12))
         level[0] = 20 * np.log10(rms)
         br.poll()
-        for f in det.push(chunk):
-            emit_frame(br, tr, f.t, f.phase, f.p_raw, level[0], not a.no_frames)
+        for s in pipe.push(chunk):
+            emit_frame(br, tr, s.t, s.phase, s.decision.p, level[0], not a.no_frames)
 
-    step = int(0.05 * SR)
+    step = int(0.05 * sr)
     if a.source == "wav":
-        x = load_wav(a.wav)
+        x = load_wav_at(a.wav, sr)
         for i in range(0, len(x), step):
             handle(x[i:i + step])
             if a.realtime:
                 time.sleep(0.05)
         return
-    import queue
-
-    import sounddevice as sd
-    q = queue.Queue()
-    with sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=step, device=a.device,
-                        callback=lambda d, *_: q.put(d[:, 0].copy())):
+    from breathlab.mic import MicStream
+    with MicStream(sr, a.device) as mic:
+        br.send({"type": "info", "mic": mic.describe()})
         br.t0_wall = time.time()
         while True:
-            handle(q.get())
+            handle(mic.read())
 
 
 def main(argv=None):
@@ -153,10 +155,13 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9763)
     ap.add_argument("--listen-port", type=int, default=9764, help="0 = do not listen for game messages")
+    ap.add_argument("--listen-host", default="127.0.0.1",
+                    help="0.0.0.0 to accept expect messages from another device (standalone headset)")
+    ap.add_argument("--list-devices", action="store_true", help="print audio input devices and exit")
     ap.add_argument("--print", dest="echo", action="store_true")
     ap.add_argument("--no-frames", action="store_true", help="send only phase/breath events")
     ap.add_argument("--min-dwell", type=float, default=TrackerConfig.min_dwell_s)
-    ap.add_argument("--hop", type=float, default=None)
+    ap.add_argument("--hop", type=float, default=None, help="fake source: frame interval (audio: hop= in --detector)")
     # fake source
     ap.add_argument("--pattern", default="4-4")
     ap.add_argument("--jitter", type=float, default=0.1, help="relative sd of segment durations")
@@ -168,17 +173,32 @@ def main(argv=None):
     ap.add_argument("--wav")
     ap.add_argument("--realtime", action="store_true")
     ap.add_argument("--device", default=None)
-    ap.add_argument("--head", default=None)
-    ap.add_argument("--input-s", type=float, default=0.975)
-    ap.add_argument("--breeze-rule", action="store_true")
+    ap.add_argument("--detector", default=None,
+                    help="detector spec (docs/DETECTORS.md), e.g. v2, yamnet:w975_botb, py:mod:Class. "
+                         "Default: v2 if models/v2_transformer.onnx exists, else yamnet:w975_botb")
+    ap.add_argument("--rule", default="argmax", choices=["argmax", "thr03", "breeze", "botb"],
+                    help="post-processing (breathlab/pipeline.py). argmax: what eval_continuous measured. "
+                         "botb: bias towards the game's expect messages + prototypes (only for paced play)")
+    ap.add_argument("--breeze-rule", action="store_true", help="same as --rule breeze")
     a = ap.parse_args(argv)
 
-    br = Bridge(a.host, a.port, a.listen_port or None, a.echo)
+    if a.list_devices:
+        import sounddevice as sd
+        print(sd.query_devices())
+        return 0
+    br = Bridge(a.host, a.port, a.listen_port or None, a.echo, a.listen_host)
     tr = BreathTracker(TrackerConfig(min_dwell_s=a.min_dwell))
-    br.send({"type": "hello", "source": a.source, "min_dwell_s": a.min_dwell,
-             "input_s": None if a.source == "fake" else a.input_s})
+    pipe = None if a.source == "fake" else build_pipeline(a, lambda t: br.expected)
+    hello = {"type": "hello", "source": a.source, "min_dwell_s": a.min_dwell}
+    if pipe is not None:
+        hello["detector"] = pipe.detector.describe()
+        hello["rule"] = "breeze" if a.breeze_rule else a.rule
+    br.send(hello)
     try:
-        (run_fake if a.source == "fake" else run_audio)(a, br, tr)
+        if pipe is None:
+            run_fake(a, br, tr)
+        else:
+            run_audio(a, br, tr, pipe)
     except KeyboardInterrupt:
         pass
     br.send({"type": "bye"})

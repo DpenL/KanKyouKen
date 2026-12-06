@@ -116,7 +116,7 @@ def breath_wav(tmp_path_factory):
 @real_audio
 def test_play_from_wav_records_and_summarizes(breath_wav, tmp_path):
     rec = tmp_path / "run1"
-    out = run(SCRIPTS / "play.py", "--from-wav", breath_wav["wav16"], "--head", HEAD, "--record", rec,
+    out = run(SCRIPTS / "play.py", "--from-wav", breath_wav["wav16"], "--detector", "yamnet:w975_botb", "--record", rec,
               "--targets", "99")
     assert "level stopped" in out or "level complete" in out
     rows = (rec.with_suffix(".csv")).read_text().strip().splitlines()
@@ -131,7 +131,7 @@ def test_serve_wav_streams_classifier_frames(breath_wav):
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
     rx.bind(("127.0.0.1", 0))
-    run(SCRIPTS / "serve.py", "--source", "wav", "--wav", breath_wav["wav16"], "--head", HEAD,
+    run(SCRIPTS / "serve.py", "--source", "wav", "--wav", breath_wav["wav16"], "--detector", "yamnet:w975_botb",
         "--port", rx.getsockname()[1], "--listen-port", "0")
     rx.settimeout(0.5)
     msgs = []
@@ -142,6 +142,7 @@ def test_serve_wav_streams_classifier_frames(breath_wav):
         pass
     frames = [m for m in msgs if m["type"] == "frame"]
     assert msgs[0]["type"] == "hello" and msgs[-1]["type"] == "bye"
+    assert msgs[0]["detector"]["name"] == "w975_botb" and msgs[0]["detector"]["sample_rate"] == 16000
     assert len(frames) > 40 and all(len(f["p"]) == 3 and "level_db" in f for f in frames)
     assert {m["phase"] for m in msgs if m["type"] == "phase"} & {"inhale", "exhale"}
 
@@ -161,12 +162,15 @@ def test_eval_continuous_on_labelled_recording(breath_wav, tmp_path):
     (v2 / "breathing_model" / "data").mkdir(parents=True)
     (v2 / "breathing_model" / "data" / "split").symlink_to(breath_wav["split"])
     out = tmp_path / "c.json"
-    run(SCRIPTS / "eval_continuous.py", "--v2", v2, "--split", "split", "--no-v2", "--heads", "w975_botb",
-        "--out", out)
+    run(SCRIPTS / "eval_continuous.py", "--v2", v2, "--split", "split", "--detectors", "yamnet:w975_botb",
+        "yamnet:s195_breeze2", "--rules", "argmax", "thr03", "breeze", "--out", out)
     res = json.loads(out.read_text())
     r = {x["method"]: x for x in res["results"]}["w975_botb:argmax"]
     assert r["chunks"] == int(breath_wav["seconds"] / 0.2) - 4
     assert r["aligned"]["balanced_accuracy"] > 0.4   # real breath clips the head was trained on
+    assert len(res["results"]) == 6 and res["ms_per_decision"]["w975_botb"] > 0
+    s195 = {x["method"]: x for x in res["results"]}["s195_breeze2:thr03"]
+    assert s195["chunks"] == r["chunks"] and abs(s195["lag_s"] - 0.0975) < 1e-6
 
 
 @real_audio

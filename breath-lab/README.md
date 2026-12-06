@@ -9,6 +9,7 @@ Test bench for **microphone-based breathing-phase detection** (inhale / exhale /
 This is an independent reimplementation built from the papers' text. It is **not** the authors' code: neither paper publishes code or training data.
 
 **Reviewing the state:** start with [docs/REVIEW.md](docs/REVIEW.md) (bottom line, claims with evidence, leads, decisions).
+**Detectors:** [docs/DETECTORS.md](docs/DETECTORS.md) (one interface; v2, YAMNet heads or your own class in every tool). **Hardware test:** [docs/CAMPUS_TEST.md](docs/CAMPUS_TEST.md).
 
 **Using it from a game:** `scripts/serve.py` streams debounced breath events (`phase`, `breath`, per-frame level) as JSON over localhost UDP, from the microphone or from a scripted `fake` source that needs no model. See [docs/PROTOCOL.md](docs/PROTOCOL.md), the Unity reference receiver in `integration/unity/`, and the handoff for game integration in [docs/HANDOFF.md](docs/HANDOFF.md).
 
@@ -68,8 +69,14 @@ python scripts/evaluate_stream.py --tag w975_botb --out artifacts/stream_w975_bo
 python scripts/evaluate_stream.py --tag s195_breeze2 --input-s 0.195 --hop 0.195 --out artifacts/stream_s195_breeze2.json
 python scripts/export_dashboard_data.py                                    # package results for the status page
 
-python scripts/play.py --pattern 4-4 --record runs/me1                     # mic, BotB variant
-python scripts/play.py --head models/head_s195_breeze2.json --input-s 0.195 --breeze-rule
+python scripts/play.py --pattern 4-4 --record runs/me1                     # mic, default detector, BotB rule
+python scripts/play.py --detector yamnet:s195_breeze2 --rule breeze
+
+# any detector, any tool (docs/DETECTORS.md): v2 | v2:torch,path=.. | yamnet:<tag> | py:module:Class
+python scripts/export_v2_onnx.py --checkpoint best_model_epoch_31.pth      # -> models/v2_transformer.onnx
+python scripts/mic_check.py --detectors v2 yamnet:w975_botb --record runs/mic1
+python scripts/serve.py --source mic --detector v2                         # bridge to the game
+python scripts/eval_continuous.py --v2 <checkout> --detectors v2 yamnet:w975_botb --rules argmax thr03
 python scripts/summarize_recording.py runs/me1.csv
 python -m pytest
 ```

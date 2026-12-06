@@ -119,4 +119,4 @@ You could fetch the four blocked papers through your institution and drop the PD
    * v2 authors (Gdańsk University of Technology): do the recordings fall under the MIT licence; the missing ONNX weights file; any headset data or cooperation.
 5. **Blocked papers** (Breeze 1; Sensors 2025 MFCC comparison; in-ear phase/path paper; "Parallel Datasets"): fetch through your institution if you want them included.
 
-What I'd do next without needing input: make the detector a plug-in so that `serve.py` and `play.py` can run the v2 model too, and test the debounce settings for breath counting on the v2 *training* split, which keeps the test people untouched.
+Done since (7 Dec): the detector is a plug-in. Every tool takes `--detector <spec>` (`docs/DETECTORS.md`), v2 runs as ONNX without torch (parity with the authors' torch pipeline within 2e-6), mic input resamples from whatever rate the device offers, and `docs/CAMPUS_TEST.md` plans the first hardware session. Still open without input: test the debounce settings for breath counting on the v2 *training* split, which keeps the test people untouched.

@@ -81,6 +81,9 @@ def main():
 
     d = np.load(a.emb)
     X, y, g, src, clips = d["X"], d["y"], d["groups"], d["sources"], d["clips"]
+    # audio per YAMNet input, stored in the head so detectors configure themselves
+    input_s = float(d["input_s"]) if "input_s" in d.files else (
+        float(d["snippet"]) if "snippet" in d.files and float(d["snippet"]) > 0 else 0.975)
 
     if a.cv:
         sessions = sorted({s for s, yy in zip(g, y) if s.startswith("breath") and yy != 2})
@@ -100,12 +103,14 @@ def main():
 
     if a.all:
         head = fit(X, y)
+        head.input_s = input_s
         head.save(MODELS / f"head_all{sfx}.json")
         print(f"saved models/head_all{sfx}.json (trained on all data; no held-out score)")
         return
 
     te = np.isin(g, a.test_groups)
     head = fit(X[~te], y[~te])
+    head.input_s = input_s
     out = []
     report("train", head, X[~te], y[~te], src[~te], out)
     report("TEST (held-out sessions)", head, X[te], y[te], src[te], out)

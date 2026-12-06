@@ -48,7 +48,7 @@ def main():
             clips.append(os.path.basename(wav))
         print(f"[{i + 1}/{len(pairs)}] {os.path.basename(wav)}", flush=True)
     np.savez(a.out, X=np.array(X, np.float32), y=np.array(y), groups=np.array(g),
-             sources=np.array(["v2"] * len(y)), clips=np.array(clips), hop=CHUNK_S)
+             sources=np.array(["v2"] * len(y)), clips=np.array(clips), hop=CHUNK_S, input_s=a.input_s)
     print("wrote", a.out, "windows:", len(y), "class counts:", np.bincount(y, minlength=3).tolist(),
           "speakers:", sorted(set(g)))
 

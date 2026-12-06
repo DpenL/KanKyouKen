@@ -28,6 +28,11 @@ public class BreathReceiver : MonoBehaviour
 
     public int listenPort = 9763;
     public int bridgePort = 9764;
+    [Tooltip("Where serve.py runs. 127.0.0.1 when the game runs on the same PC (PC VR / Link); "
+           + "the PC's LAN IP for a standalone headset build.")]
+    public string bridgeHost = "127.0.0.1";
+    [Tooltip("Accept packets from other machines (standalone headset: serve.py runs on a PC).")]
+    public bool listenOnAllInterfaces = false;
     public double historySeconds = 30;
 
     public event Action<Msg> OnPhase, OnBreath, OnFrame;
@@ -45,7 +50,7 @@ public class BreathReceiver : MonoBehaviour
 
     void OnEnable()
     {
-        _rx = new UdpClient(new IPEndPoint(IPAddress.Loopback, listenPort));
+        _rx = new UdpClient(new IPEndPoint(listenOnAllInterfaces ? IPAddress.Any : IPAddress.Loopback, listenPort));
         _tx = new UdpClient();
         _running = true;
         _thread = new Thread(ReceiveLoop) { IsBackground = true };
@@ -112,6 +117,6 @@ public class BreathReceiver : MonoBehaviour
     {
         var json = phase == null ? "{\"type\":\"expect\",\"phase\":null}" : "{\"type\":\"expect\",\"phase\":\"" + phase + "\"}";
         var bytes = Encoding.UTF8.GetBytes(json);
-        _tx.Send(bytes, bytes.Length, new IPEndPoint(IPAddress.Loopback, bridgePort));
+        _tx.Send(bytes, bytes.Length, new IPEndPoint(IPAddress.Parse(bridgeHost), bridgePort));
     }
 }

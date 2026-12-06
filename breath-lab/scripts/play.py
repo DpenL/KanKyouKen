@@ -6,26 +6,26 @@
   python scripts/play.py --record runs/me1     # also save me1.wav + me1.csv (per-frame pacer
                                                # phase, detection, probabilities) for evaluation
 
-Uses models/head_all.json if present (train_head.py --all), else models/head.json.
+  python scripts/play.py --detector yamnet:s195_breeze2 --rule breeze
+
+Any detector (docs/DETECTORS.md); default: v2 if models/v2_transformer.onnx exists, else
+yamnet:w975_botb. --record saves audio at the detector's sample rate.
 """
 
 import argparse
 import csv
-import queue
 import sys
 import time
 
 import numpy as np
 import soundfile as sf
 from _common import MODELS
-from breathlab.audio import SR, load_wav
-from breathlab.detector import BreathDetector
+from breathlab.audio import load_wav_at
+from breathlab.detectors import make_detector
 from breathlab.focus import FocusCircle, FocusConfig
-from breathlab.head import DenseHead
 from breathlab.pacer import BreathPattern
 from breathlab.phases import Phase
-from breathlab.postprocess import PhasePostProcessor, PostProcConfig
-from breathlab.yamnet import YamnetEmbedder
+from breathlab.pipeline import BreathPipeline, make_post
 
 SYM = {Phase.INHALE: "IN ", Phase.EXHALE: "OUT", Phase.NONE: " - "}
 
@@ -42,11 +42,10 @@ def main():
     ap.add_argument("--store", default="assigned", choices=["assigned", "expected"])
     ap.add_argument("--exhale-hold", type=float, default=0.0)
     ap.add_argument("--focus-seconds", type=float, default=FocusConfig.match_seconds_to_min)
-    ap.add_argument("--hop", type=float, default=None, help="default: 0.25 s, or the snippet length")
-    ap.add_argument("--input-s", type=float, default=0.975, help="0.195 = Breeze-2 snippets")
-    ap.add_argument("--head", default=None, help="head JSON (default: head_all.json, else head_w975_botb.json)")
-    ap.add_argument("--breeze-rule", action="store_true",
-                    help="use Breeze 2's decision (threshold 0.3 + 300 ms exhale hold) instead of BotB's")
+    ap.add_argument("--detector", default=None, help="detector spec, e.g. v2, yamnet:w975_botb (docs/DETECTORS.md)")
+    ap.add_argument("--rule", default="botb", choices=["argmax", "thr03", "breeze", "botb"],
+                    help="post-processing; botb = expected-phase bias + prototypes (--store, --exhale-hold)")
+    ap.add_argument("--breeze-rule", action="store_true", help="same as --rule breeze")
     ap.add_argument("--from-wav")
     ap.add_argument("--realtime", action="store_true", help="with --from-wav: play at real speed")
     ap.add_argument("--record")
@@ -54,34 +53,30 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args()
 
-    if a.head:
-        from pathlib import Path
-        head_path = Path(a.head)
-    else:
-        head_path = next(p for p in (MODELS / "head_all.json", MODELS / "head_w975_botb.json", MODELS / "head.json")
-                         if p.exists())
+    spec = a.detector or ("v2" if (MODELS / "v2_transformer.onnx").exists() else "yamnet:w975_botb")
     pattern = BreathPattern.parse(a.pattern)
-    cfg = (PostProcConfig(use_bias=False, use_prototypes=False, decision="threshold", exhale_hold_s=0.3)
-           if a.breeze_rule else PostProcConfig(store=a.store, exhale_hold_s=a.exhale_hold))
-    hop = a.hop if a.hop is not None else (a.input_s if a.input_s < 0.975 else 0.25)
-    det = BreathDetector(YamnetEmbedder(), DenseHead.load(head_path), PhasePostProcessor(cfg),
-                         expected_fn=lambda t: pattern.at(t)[1], hop_s=hop, input_s=a.input_s)
+    rule = "breeze" if a.breeze_rule else a.rule
+    post = make_post(rule, store=a.store, exhale_hold_s=a.exhale_hold) if rule == "botb" else make_post(rule)
+    pipe = BreathPipeline(make_detector(spec), post, expected_fn=lambda t: pattern.at(t)[1])
+    det = pipe.detector
+    SR = det.sample_rate
     rng = np.random.default_rng(a.seed)
     focus = FocusCircle(FocusConfig(match_seconds_to_min=a.focus_seconds))
     hits, shots = 0, 0
     rec_audio, rec_rows = [], []
-    print(f"head={head_path.name} pattern={a.pattern} cycle={pattern.cycle}s  (Ctrl+C to stop)")
+    print(f"detector={det.name} rule={rule} pattern={a.pattern} cycle={pattern.cycle}s  (Ctrl+C to stop)")
 
     def handle(chunk):
         nonlocal focus, hits, shots
         if a.record:
             rec_audio.append(chunk.copy())
-        for f in det.push(chunk):
+        for st in pipe.push(chunk):
+            f = st.decision
             seg, exp, _ = pattern.at(f.t)
-            r = focus.update(det.hop / SR, f.phase, exp)
-            rec_rows.append([f"{f.t:.3f}", seg, exp.name, f.raw.name, f.phase.name, *np.round(f.p_raw, 4)])
+            r = focus.update(det.hop_s, st.phase, exp)
+            rec_rows.append([f"{f.t:.3f}", seg, exp.name, f.raw.name, st.phase.name, *np.round(f.p, 4)])
             sys.stdout.write(f"\rt={f.t:6.1f}s pacer {seg:8s} bubble[{bar(pattern.bubble_size(f.t), 10)}] "
-                             f"heard {SYM[f.phase]} (raw {SYM[f.raw]}) focus r={r:4.2f} "
+                             f"heard {SYM[st.phase]} (raw {SYM[f.raw]}) focus r={r:4.2f} "
                              f"[{bar(1 - r)}] hits {hits}/{a.targets}   ")
             sys.stdout.flush()
             if focus.focused:
@@ -97,7 +92,7 @@ def main():
 
     try:
         if a.from_wav:
-            x = load_wav(a.from_wav)
+            x = load_wav_at(a.from_wav, SR)
             step = int(0.05 * SR)
             for i in range(0, len(x), step):
                 if handle(x[i:i + step]):
@@ -105,11 +100,10 @@ def main():
                 if a.realtime:
                     time.sleep(0.05)
         else:
-            import sounddevice as sd
-            q = queue.Queue()
-            with sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=int(0.05 * SR),
-                                device=a.device, callback=lambda d, *_: q.put(d[:, 0].copy())):
-                while not handle(q.get()):
+            from breathlab.mic import MicStream
+            with MicStream(SR, a.device) as mic:
+                print("input:", mic.describe())
+                while not handle(mic.read()):
                     pass
     except KeyboardInterrupt:
         pass
